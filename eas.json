@@ -12,8 +12,8 @@
       },
       "environment": "development",
       "env": {
-        "EXPO_PUBLIC_CONVEX_URL": "https://api.convex.twumdufe.com",
-        "EXPO_PUBLIC_CONVEX_SITE_URL": "https://site.convex.twumdufe.com",
+        "EXPO_PUBLIC_CONVEX_URL": "https://api.convex.sikapamotors.com",
+        "EXPO_PUBLIC_CONVEX_SITE_URL": "https://site.convex.sikapamotors.com",
         "EXPO_PUBLIC_BIMI_INSTANCE": "kwameeh"
       }
     },
@@ -25,8 +25,8 @@
       },
       "environment": "preview",
       "env": {
-        "EXPO_PUBLIC_CONVEX_URL": "https://api.convex.twumdufe.com",
-        "EXPO_PUBLIC_CONVEX_SITE_URL": "https://site.convex.twumdufe.com",
+        "EXPO_PUBLIC_CONVEX_URL": "https://api.convex.sikapamotors.com",
+        "EXPO_PUBLIC_CONVEX_SITE_URL": "https://site.convex.sikapamotors.com",
         "EXPO_PUBLIC_BIMI_INSTANCE": "kwameeh"
       }
     },
@@ -37,8 +37,8 @@
       },
       "environment": "preview",
       "env": {
-        "EXPO_PUBLIC_CONVEX_URL": "https://api.convex.twumdufe.com",
-        "EXPO_PUBLIC_CONVEX_SITE_URL": "https://site.convex.twumdufe.com",
+        "EXPO_PUBLIC_CONVEX_URL": "https://api.convex.sikapamotors.com",
+        "EXPO_PUBLIC_CONVEX_SITE_URL": "https://site.convex.sikapamotors.com",
         "EXPO_PUBLIC_BIMI_INSTANCE": "kwameeh"
       }
     },
@@ -50,8 +50,8 @@
       },
       "environment": "production",
       "env": {
-        "EXPO_PUBLIC_CONVEX_URL": "https://api.convex.twumdufe.com",
-        "EXPO_PUBLIC_CONVEX_SITE_URL": "https://site.convex.twumdufe.com",
+        "EXPO_PUBLIC_CONVEX_URL": "https://api.convex.sikapamotors.com",
+        "EXPO_PUBLIC_CONVEX_SITE_URL": "https://site.convex.sikapamotors.com",
         "EXPO_PUBLIC_BIMI_INSTANCE": "kwameeh"
       }
     }
