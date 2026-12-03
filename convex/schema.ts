@@ -724,4 +724,16 @@ export default defineSchema({
     .index('by_instance_and_status', ['instance', 'status'])
     .index('by_source', ['sourceMessageId'])
     .index('by_contact_and_status', ['contactId', 'status']),
+
+  // One row per instance: is WhatsApp actually delivering? Written by the
+  // delivery health check, read by the app's connection banner.
+  deliveryHealth: defineTable({
+    instance: v.string(),
+    checkedAt: v.number(),
+    webhookOk: v.boolean(),
+    webhookUrl: v.optional(v.string()),
+    connectionState: v.optional(v.string()),
+    /** ms: newest message Evolution itself has stored. */
+    lastEvolutionMessageAt: v.optional(v.number()),
+  }).index('by_instance', ['instance']),
 });

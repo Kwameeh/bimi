@@ -518,11 +518,13 @@ describe('evaluateGoalGate', () => {
       expect(evaluateGoalGate({ ...base, isGroup: true, aiMode }).reason).toBe('group_chat_safety');
     }
     expect(evaluateGoalGate({ ...base, isGroup: true, aiMode: 'silent' }).send).toBe(false);
-    expect(evaluateGoalGate({ ...base, isGroup: true, aiMode: 'silent' }).reason).toBe('silent_mode');
-
-    expect(evaluateGoalGate({ ...base, isGroup: true, aiMode: 'full_auto', goalMode: 'auto' }).send).toBe(
-      true,
+    expect(evaluateGoalGate({ ...base, isGroup: true, aiMode: 'silent' }).reason).toBe(
+      'silent_mode',
     );
+
+    expect(
+      evaluateGoalGate({ ...base, isGroup: true, aiMode: 'full_auto', goalMode: 'auto' }).send,
+    ).toBe(true);
   });
 
   test('quiet hours hold it back unless the contact bypasses', () => {

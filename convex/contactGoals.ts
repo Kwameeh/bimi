@@ -647,9 +647,7 @@ export const getRunContextInternal = internalQuery({
     const DRAFT_STALE_THRESHOLD_MS = 4 * 60 * 60 * 1000;
     const otherPendingDraft =
       pendingDrafts.find(
-        (d) =>
-          d._id !== ownPendingDraft?._id &&
-          nowMs - d._creationTime < DRAFT_STALE_THRESHOLD_MS,
+        (d) => d._id !== ownPendingDraft?._id && nowMs - d._creationTime < DRAFT_STALE_THRESHOLD_MS,
       ) ?? null;
     const effectiveInstance = getEnvInstance() || contact.instance || goal.instance;
     const pref = await ctx.db

@@ -1,3 +1,4 @@
+import { paginationOptsValidator } from 'convex/server';
 import { v } from 'convex/values';
 import {
   action,
@@ -543,6 +544,34 @@ export const listChats = query({
         ),
       ),
     );
+  },
+});
+
+/** Infinite-scroll version of listChats: newest chats first, a page at a time. */
+export const listChatsPage = query({
+  args: {
+    instance: v.string(),
+    paginationOpts: paginationOptsValidator,
+  },
+  handler: async (ctx, args) => {
+    const result = await ctx.db
+      .query('contacts')
+      .withIndex('by_instance_and_lastMessageAt', (q) => q.eq('instance', args.instance))
+      .order('desc')
+      .paginate(args.paginationOpts);
+    const page = await Promise.all(
+      result.page
+        .filter((c) => c.lastMessageAt !== undefined)
+        .map(async (contact) =>
+          chatListRow(
+            contact,
+            hasCurrentChatState(contact)
+              ? readChatState(contact)
+              : await computeChatState(ctx, contact),
+          ),
+        ),
+    );
+    return { ...result, page };
   },
 });
 

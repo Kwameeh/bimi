@@ -87,7 +87,10 @@ export function envValue(name: string, env: Environment = process.env): string |
   return env[name]?.trim() || null;
 }
 
-export function providerApiKey(provider: AiProvider, env: Environment = process.env): string | null {
+export function providerApiKey(
+  provider: AiProvider,
+  env: Environment = process.env,
+): string | null {
   if (provider === 'dahl') {
     return envValue('DAHL_API_KEY', env) ?? envValue('DAHL_INFERENCE_API_KEY', env);
   }

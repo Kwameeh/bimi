@@ -2,7 +2,7 @@
 import { convexTest } from 'convex-test';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import schema from './schema';
-import { internal } from './_generated/api';
+import { api, internal } from './_generated/api';
 import { fillMissingAltJids } from './messageSync';
 import { STALE_INBOUND_MS, isStaleInbound } from './replyRules';
 
@@ -132,5 +132,51 @@ describe('message catch-up sync', () => {
     const result = await t.action(internal.messageSync.syncPageInternal, { sinceSec: 0 });
     expect(result.done).toBe(true);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('delivery health', () => {
+  function evolutionHealth(opts: { webhookUrl: string; state: string; newestAgeMs: number }) {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.includes('/webhook/find/')) {
+        return new Response(JSON.stringify({ enabled: true, url: `${opts.webhookUrl}?secret=x` }));
+      }
+      if (url.includes('/instance/connectionState/')) {
+        return new Response(JSON.stringify({ instance: { state: opts.state } }));
+      }
+      return new Response(
+        JSON.stringify({
+          messages: { pages: 1, records: [record('newest', opts.newestAgeMs)] },
+        }),
+      );
+    });
+  }
+
+  test('healthy: right webhook, open, recent traffic', async () => {
+    vi.stubEnv('CONVEX_SITE_URL', 'https://site.example');
+    const t = convexTest(schema, modules);
+    active = t;
+    evolutionHealth({
+      webhookUrl: 'https://site.example/webhooks/evolution',
+      state: 'open',
+      newestAgeMs: 5 * 60_000,
+    });
+    await t.action(internal.messageSync.checkDeliveryInternal, {});
+    const health = await t.query(api.messageSync.getDeliveryHealth, { instance: INSTANCE });
+    expect(health).toMatchObject({ webhookOk: true, connectionLooksStale: false });
+  });
+
+  test('flags a webhook pointing elsewhere and a session that went quiet', async () => {
+    vi.stubEnv('CONVEX_SITE_URL', 'https://site.example');
+    const t = convexTest(schema, modules);
+    active = t;
+    evolutionHealth({
+      webhookUrl: 'https://old-domain.example/webhooks/evolution',
+      state: 'open',
+      newestAgeMs: 17 * 60 * 60_000,
+    });
+    await t.action(internal.messageSync.checkDeliveryInternal, {});
+    const health = await t.query(api.messageSync.getDeliveryHealth, { instance: INSTANCE });
+    expect(health).toMatchObject({ webhookOk: false, connectionLooksStale: true });
   });
 });

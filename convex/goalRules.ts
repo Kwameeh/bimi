@@ -214,7 +214,8 @@ export function localWallClockWeeklyNext(args: {
   const targetDay = ((Math.floor(dayOfWeek) % 7) + 7) % 7;
 
   let daysAhead = (targetDay - todayDay + 7) % 7;
-  let candidate = Date.UTC(p.year, p.month - 1, p.day + daysAhead, hours, minutes) - offset * 60_000;
+  let candidate =
+    Date.UTC(p.year, p.month - 1, p.day + daysAhead, hours, minutes) - offset * 60_000;
   if (candidate <= fromMs) {
     candidate += WEEK_MS;
   }
@@ -786,10 +787,7 @@ export type ParsedGoalVoice = {
   successCriteria?: string;
 };
 
-export function parseGoalVoice(
-  raw: string,
-  fallback?: Partial<ParsedGoalVoice>,
-): ParsedGoalVoice {
+export function parseGoalVoice(raw: string, fallback?: Partial<ParsedGoalVoice>): ParsedGoalVoice {
   const out: ParsedGoalVoice = {
     kind: fallback?.kind ?? 'check_in',
     title: fallback?.title ?? 'Check in',

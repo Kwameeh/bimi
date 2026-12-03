@@ -104,11 +104,19 @@ describe('the full-auto floor', () => {
   });
 
   test('groups draft in semi_auto/manual but auto-reply in full_auto', () => {
-    const semiDecision = decide({ text: 'what time are we meeting', isGroup: true, aiMode: 'semi_auto' });
+    const semiDecision = decide({
+      text: 'what time are we meeting',
+      isGroup: true,
+      aiMode: 'semi_auto',
+    });
     expect(semiDecision.mode).toBe('draft_for_approval');
     expect(semiDecision.reason).toBe('group_chat_safety');
 
-    const fullAutoDecision = decide({ text: 'what time are we meeting', isGroup: true, aiMode: 'full_auto' });
+    const fullAutoDecision = decide({
+      text: 'what time are we meeting',
+      isGroup: true,
+      aiMode: 'full_auto',
+    });
     expect(fullAutoDecision.mode).toBe('auto_agent');
   });
 

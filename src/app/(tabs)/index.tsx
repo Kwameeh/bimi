@@ -1,11 +1,12 @@
 import { FlashList } from '@shopify/flash-list';
-import { useAction, useMutation, useQuery } from 'convex/react';
+import { useAction, useMutation, usePaginatedQuery } from 'convex/react';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useRef } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ChatListRow } from '@/components/chat/chat-list-row';
+import { ConnectionBanner } from '@/components/chat/connection-banner';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { AppIcon } from '@/components/ui/app-icon';
@@ -32,7 +33,14 @@ export default function ChatsTabScreen() {
   const theme = useTheme();
   const router = useRouter();
   const instance = useInstance();
-  const chats = useQuery(api.contacts.listChats, instance ? { instance, limit: 100 } : 'skip');
+  const {
+    results: chatResults,
+    status: chatStatus,
+    loadMore,
+  } = usePaginatedQuery(api.contacts.listChatsPage, instance ? { instance } : 'skip', {
+    initialNumItems: 40,
+  });
+  const chats = chatStatus === 'LoadingFirstPage' ? undefined : chatResults;
   const refreshGroupInfo = useAction(api.contacts.refreshGroupInfo);
   const reportAvatarBroken = useMutation(api.contacts.reportAvatarBroken);
   const refreshAttempts = useRef(new Set<string>());
@@ -89,6 +97,7 @@ export default function ChatsTabScreen() {
             </Pressable>
           </View>
         </View>
+        {instance ? <ConnectionBanner instance={instance} /> : null}
         {chats === undefined ? (
           <View style={styles.center}>
             <ActivityIndicator color={theme.primary} />
@@ -105,6 +114,17 @@ export default function ChatsTabScreen() {
             contentInsetAdjustmentBehavior="automatic"
             data={chats}
             keyExtractor={(item) => item.contact._id}
+            onEndReached={() => {
+              if (chatStatus === 'CanLoadMore') loadMore(40);
+            }}
+            onEndReachedThreshold={0.5}
+            ListFooterComponent={
+              chatStatus === 'LoadingMore' ? (
+                <View style={styles.footer}>
+                  <ActivityIndicator color={theme.primary} />
+                </View>
+              ) : null
+            }
             contentContainerStyle={styles.listContent}
             ItemSeparatorComponent={() => (
               <View style={[styles.separator, { backgroundColor: theme.border }]} />
@@ -188,6 +208,7 @@ const styles = StyleSheet.create({
   },
   separator: { height: StyleSheet.hairlineWidth, marginLeft: 80 },
   listContent: { paddingBottom: 96 },
+  footer: { paddingVertical: Spacing.three, alignItems: 'center' },
   fab: {
     position: 'absolute',
     right: 20,

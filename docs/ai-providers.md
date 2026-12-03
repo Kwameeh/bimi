@@ -4,16 +4,16 @@ Set provider credentials and selection settings on the **Convex backend**. The E
 
 ## Text and assistant chat
 
-| `BIMI_AI_PROVIDER`  | Credentials                                               | Default model setting                   | Additional picker models                 |
-| ------------------- | --------------------------------------------------------- | --------------------------------------- | ---------------------------------------- |
-| `cloudflare`        | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`           | `CLOUDFLARE_WORKERS_AI_ASSISTANT_MODEL` | `CLOUDFLARE_WORKERS_AI_ASSISTANT_MODELS` |
-| `openai`            | `OPENAI_API_KEY`                                          | `OPENAI_MODEL`                          | `OPENAI_MODELS`                          |
-| `anthropic`         | `ANTHROPIC_API_KEY`                                       | `ANTHROPIC_MODEL`                       | `ANTHROPIC_MODELS`                       |
-| `google`            | `GOOGLE_GENERATIVE_AI_API_KEY`                            | `GOOGLE_MODEL`                          | `GOOGLE_MODELS`                          |
-| `groq`              | `GROQ_API_KEY`                                            | `GROQ_MODEL`                            | `GROQ_MODELS`                            |
-| `deepseek`          | `DEEPSEEK_API_KEY`                                        | `DEEPSEEK_MODEL`                        | `DEEPSEEK_MODELS`                        |
-| `dahl`              | `DAHL_API_KEY`                                            | `DAHL_MODEL` (defaults to DeepSeek V4)  | `DAHL_MODELS` (DeepSeek V4, GLM, MiniMax)|
-| `openai-compatible` | `OPENAI_COMPATIBLE_API_KEY`, `OPENAI_COMPATIBLE_BASE_URL` | `OPENAI_COMPATIBLE_MODEL`               | `OPENAI_COMPATIBLE_MODELS`               |
+| `BIMI_AI_PROVIDER`  | Credentials                                               | Default model setting                   | Additional picker models                  |
+| ------------------- | --------------------------------------------------------- | --------------------------------------- | ----------------------------------------- |
+| `cloudflare`        | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`           | `CLOUDFLARE_WORKERS_AI_ASSISTANT_MODEL` | `CLOUDFLARE_WORKERS_AI_ASSISTANT_MODELS`  |
+| `openai`            | `OPENAI_API_KEY`                                          | `OPENAI_MODEL`                          | `OPENAI_MODELS`                           |
+| `anthropic`         | `ANTHROPIC_API_KEY`                                       | `ANTHROPIC_MODEL`                       | `ANTHROPIC_MODELS`                        |
+| `google`            | `GOOGLE_GENERATIVE_AI_API_KEY`                            | `GOOGLE_MODEL`                          | `GOOGLE_MODELS`                           |
+| `groq`              | `GROQ_API_KEY`                                            | `GROQ_MODEL`                            | `GROQ_MODELS`                             |
+| `deepseek`          | `DEEPSEEK_API_KEY`                                        | `DEEPSEEK_MODEL`                        | `DEEPSEEK_MODELS`                         |
+| `dahl`              | `DAHL_API_KEY`                                            | `DAHL_MODEL` (defaults to DeepSeek V4)  | `DAHL_MODELS` (DeepSeek V4, GLM, MiniMax) |
+| `openai-compatible` | `OPENAI_COMPATIBLE_API_KEY`, `OPENAI_COMPATIBLE_BASE_URL` | `OPENAI_COMPATIBLE_MODEL`               | `OPENAI_COMPATIBLE_MODELS`                |
 
 Additional lists (`*_MODELS`) are comma-separated native model IDs made selectable in the client's assistant model picker. A provider appears in the picker only with valid credentials and at least one model. Assistant models must support native tool calling.
 
@@ -123,6 +123,7 @@ DAHL_API_KEY=your-dahl-api-key
 > **Zero-Cloudflare setup**: If you set `DAHL_API_KEY` on Convex without configuring Cloudflare credentials, Bimi automatically defaults to Dahl and enables `deepseek-ai/DeepSeek-V4-Flash-0731` for all text tasks, JSON memory extraction, and summaries.
 >
 > In the in-app assistant model picker, three models are available by default:
+>
 > - **DeepSeek V4 Flash**: `deepseek-ai/DeepSeek-V4-Flash-0731`
 > - **GLM 5.3 Flash**: `zai-org/GLM-5.3-Flash`
 > - **MiniMax M2.7**: `MiniMaxAI/MiniMax-M2.7`

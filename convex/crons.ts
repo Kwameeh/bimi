@@ -24,7 +24,12 @@ crons.interval(
   {},
 );
 
-crons.interval('webhook health check', { hours: 1 }, internal.messageSync.checkWebhookInternal, {});
+crons.interval(
+  'delivery health check',
+  { minutes: 10 },
+  internal.messageSync.checkDeliveryInternal,
+  {},
+);
 
 crons.interval('contact goals', { minutes: 5 }, internal.contactGoals.runDueGoalsInternal, {});
 

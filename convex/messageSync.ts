@@ -12,7 +12,13 @@
  * conversations long after they ended.
  */
 import { v } from 'convex/values';
-import { internalAction, internalQuery } from './_generated/server';
+import {
+  action,
+  internalAction,
+  internalMutation,
+  internalQuery,
+  query,
+} from './_generated/server';
 import { internal } from './_generated/api';
 import { getEnvInstance } from './contactGoals';
 import { ingestEvolutionPayload, isRecord } from './evolutionIngest';
@@ -39,6 +45,7 @@ function evolutionConfig(): { baseUrl: string; apiKey: string; instance: string 
 async function fetchMessagePage(
   cfg: { baseUrl: string; apiKey: string; instance: string },
   page: number,
+  offset: number = PAGE_SIZE,
 ): Promise<{ records: EvolutionRecord[]; pages: number }> {
   const response = await fetch(
     `${cfg.baseUrl}/chat/findMessages/${encodeURIComponent(cfg.instance)}`,
@@ -47,7 +54,7 @@ async function fetchMessagePage(
       headers: { apikey: cfg.apiKey, 'content-type': 'application/json' },
       // Evolution 2.3 ignores timestamp filters here; results come newest
       // first, so the caller pages back until it passes the window.
-      body: JSON.stringify({ page, offset: PAGE_SIZE }),
+      body: JSON.stringify({ page, offset }),
     },
   );
   const raw = await response.text();
@@ -233,42 +240,139 @@ export const backfillInternal = internalAction({
   },
 });
 
-// --- Webhook health ----------------------------------------------------------
+// --- Delivery health -----------------------------------------------------------
+// Two separate ways delivery breaks, both silent without this:
+//  1. the webhook points somewhere else (domain moved) — the sync still covers
+//     it, just minutes late;
+//  2. the WhatsApp session goes stale while reporting "open" — Evolution stops
+//     receiving anything, and nothing on our side can recover those messages.
+
+/** Silence this long from a busy account usually means a stale session. */
+export const STALE_CONNECTION_MS = 6 * 60 * 60 * 1000;
 
 function expectedWebhookBase(): string | null {
   const site = process.env.CONVEX_SITE_URL;
   return site ? `${site.replace(/\/$/, '')}/webhooks/evolution` : null;
 }
 
+export const upsertHealthInternal = internalMutation({
+  args: {
+    instance: v.string(),
+    webhookOk: v.boolean(),
+    webhookUrl: v.optional(v.string()),
+    connectionState: v.optional(v.string()),
+    lastEvolutionMessageAt: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const existing = await ctx.db
+      .query('deliveryHealth')
+      .withIndex('by_instance', (q) => q.eq('instance', args.instance))
+      .unique();
+    const row = { ...args, checkedAt: Date.now() };
+    if (existing) await ctx.db.patch(existing._id, row);
+    else await ctx.db.insert('deliveryHealth', row);
+    return null;
+  },
+});
+
 /**
- * Reports whether Evolution's webhook points at this deployment. Read-only;
- * the cron logs a loud warning when it does not, since every message then
- * arrives only through the slower catch-up sync.
+ * Checks webhook target, connection state, and how recently Evolution itself
+ * received a message, and stores the result for the app's banner.
  */
-export const checkWebhookInternal = internalAction({
+export const checkDeliveryInternal = internalAction({
   args: {},
-  handler: async (): Promise<{ ok: boolean; url: string | null; expected: string | null }> => {
+  handler: async (
+    ctx,
+  ): Promise<{
+    webhookOk: boolean;
+    webhookUrl: string | null;
+    expected: string | null;
+    connectionState: string | null;
+    lastEvolutionMessageAt: number | null;
+  } | null> => {
     const cfg = evolutionConfig();
+    if (!cfg) return null;
     const expected = expectedWebhookBase();
-    if (!cfg) return { ok: false, url: null, expected };
-    const response = await fetch(
-      `${cfg.baseUrl}/webhook/find/${encodeURIComponent(cfg.instance)}`,
-      { headers: { apikey: cfg.apiKey } },
-    );
-    const body = (await response.json().catch(() => null)) as Record<string, any> | null;
-    const rawUrl = body && typeof body.url === 'string' ? body.url : null;
-    const url = rawUrl ? rawUrl.split('?')[0] : null;
-    const ok = Boolean(body?.enabled) && url !== null && expected !== null && url === expected;
-    if (!ok) {
-      console.warn('messageSync: Evolution webhook does not point at this deployment', {
-        url,
-        enabled: body?.enabled,
+    const headers = { apikey: cfg.apiKey };
+
+    let webhookUrl: string | null = null;
+    let webhookEnabled = false;
+    try {
+      const res = await fetch(`${cfg.baseUrl}/webhook/find/${encodeURIComponent(cfg.instance)}`, {
+        headers,
+      });
+      const body = (await res.json().catch(() => null)) as Record<string, any> | null;
+      webhookUrl = body && typeof body.url === 'string' ? body.url.split('?')[0] : null;
+      webhookEnabled = body?.enabled === true;
+    } catch (error) {
+      console.warn('delivery check: webhook lookup failed', String(error));
+    }
+
+    let connectionState: string | null = null;
+    try {
+      const res = await fetch(
+        `${cfg.baseUrl}/instance/connectionState/${encodeURIComponent(cfg.instance)}`,
+        { headers },
+      );
+      const body = (await res.json().catch(() => null)) as Record<string, any> | null;
+      const state = body?.instance?.state ?? body?.state;
+      connectionState = typeof state === 'string' ? state : null;
+    } catch (error) {
+      console.warn('delivery check: connection state lookup failed', String(error));
+    }
+
+    let lastEvolutionMessageAt: number | null = null;
+    try {
+      const { records } = await fetchMessagePage(cfg, 1, 1);
+      const ts = records.length > 0 ? recordTimestamp(records[0]) : 0;
+      lastEvolutionMessageAt = ts > 0 ? ts * 1000 : null;
+    } catch (error) {
+      console.warn('delivery check: newest message lookup failed', String(error));
+    }
+
+    const webhookOk = webhookEnabled && expected !== null && webhookUrl === expected;
+    if (!webhookOk) {
+      console.warn('delivery check: Evolution webhook does not point at this deployment', {
+        webhookUrl,
+        webhookEnabled,
         expected,
       });
     }
-    return { ok, url, expected };
+    await ctx.runMutation(internal.messageSync.upsertHealthInternal, {
+      instance: cfg.instance,
+      webhookOk,
+      webhookUrl: webhookUrl ?? undefined,
+      connectionState: connectionState ?? undefined,
+      lastEvolutionMessageAt: lastEvolutionMessageAt ?? undefined,
+    });
+    return { webhookOk, webhookUrl, expected, connectionState, lastEvolutionMessageAt };
   },
 });
+
+async function setWebhook(): Promise<string> {
+  const cfg = evolutionConfig();
+  const expected = expectedWebhookBase();
+  if (!cfg || !expected) throw new Error('Evolution or CONVEX_SITE_URL is not configured');
+  const secret = process.env.EVOLUTION_WEBHOOK_SECRET;
+  const url = secret ? `${expected}?secret=${encodeURIComponent(secret)}` : expected;
+  const response = await fetch(`${cfg.baseUrl}/webhook/set/${encodeURIComponent(cfg.instance)}`, {
+    method: 'POST',
+    headers: { apikey: cfg.apiKey, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      webhook: {
+        enabled: true,
+        url,
+        byEvents: false,
+        base64: true,
+        events: ['MESSAGES_UPSERT', 'MESSAGES_UPDATE'],
+      },
+    }),
+  });
+  if (!response.ok) {
+    throw new Error(`Evolution webhook/set failed (${response.status}): ${await response.text()}`);
+  }
+  return expected;
+}
 
 /**
  * Points Evolution's webhook at this deployment. Run by hand:
@@ -276,30 +380,64 @@ export const checkWebhookInternal = internalAction({
  */
 export const repairWebhookInternal = internalAction({
   args: {},
-  handler: async (): Promise<{ url: string }> => {
+  handler: async (ctx): Promise<{ url: string }> => {
+    const url = await setWebhook();
+    await ctx.runAction(internal.messageSync.checkDeliveryInternal, {});
+    return { url };
+  },
+});
+
+/** For the app's connection banner. */
+export const getDeliveryHealth = query({
+  args: { instance: v.string() },
+  handler: async (ctx, args) => {
+    const row = await ctx.db
+      .query('deliveryHealth')
+      .withIndex('by_instance', (q) => q.eq('instance', args.instance))
+      .unique();
+    if (!row) return null;
+    const silentFor =
+      row.lastEvolutionMessageAt !== undefined ? row.checkedAt - row.lastEvolutionMessageAt : null;
+    return {
+      checkedAt: row.checkedAt,
+      webhookOk: row.webhookOk,
+      connectionState: row.connectionState ?? null,
+      lastEvolutionMessageAt: row.lastEvolutionMessageAt ?? null,
+      connectionLooksStale:
+        (row.connectionState !== undefined && row.connectionState !== 'open') ||
+        (silentFor !== null && silentFor > STALE_CONNECTION_MS),
+    };
+  },
+});
+
+/** "Fix" button on the banner when the webhook points elsewhere. */
+export const repairWebhook = action({
+  args: {},
+  handler: async (ctx): Promise<null> => {
+    await setWebhook();
+    await ctx.runAction(internal.messageSync.checkDeliveryInternal, {});
+    return null;
+  },
+});
+
+/**
+ * "Reconnect" button on the banner. Restarting the Evolution instance revives a
+ * session that reports "open" but has stopped receiving. If WhatsApp wants the
+ * device re-linked, that still needs the QR code in the Evolution manager.
+ */
+export const reconnectWhatsApp = action({
+  args: {},
+  handler: async (ctx): Promise<{ ok: boolean; status: number }> => {
     const cfg = evolutionConfig();
-    const expected = expectedWebhookBase();
-    if (!cfg || !expected) throw new Error('Evolution or CONVEX_SITE_URL is not configured');
-    const secret = process.env.EVOLUTION_WEBHOOK_SECRET;
-    const url = secret ? `${expected}?secret=${encodeURIComponent(secret)}` : expected;
-    const response = await fetch(`${cfg.baseUrl}/webhook/set/${encodeURIComponent(cfg.instance)}`, {
-      method: 'POST',
-      headers: { apikey: cfg.apiKey, 'content-type': 'application/json' },
-      body: JSON.stringify({
-        webhook: {
-          enabled: true,
-          url,
-          byEvents: false,
-          base64: true,
-          events: ['MESSAGES_UPSERT', 'MESSAGES_UPDATE'],
-        },
-      }),
-    });
-    if (!response.ok) {
-      throw new Error(
-        `Evolution webhook/set failed (${response.status}): ${await response.text()}`,
-      );
-    }
-    return { url: expected };
+    if (!cfg) throw new Error('Evolution is not configured');
+    const response = await fetch(
+      `${cfg.baseUrl}/instance/restart/${encodeURIComponent(cfg.instance)}`,
+      { method: 'POST', headers: { apikey: cfg.apiKey } },
+    );
+    // Give the session a moment to come back, then refresh the banner and pull
+    // in anything that arrived meanwhile.
+    await ctx.scheduler.runAfter(30_000, internal.messageSync.checkDeliveryInternal, {});
+    await ctx.scheduler.runAfter(30_000, internal.messageSync.syncRecentInternal, {});
+    return { ok: response.ok, status: response.status };
   },
 });

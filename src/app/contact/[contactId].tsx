@@ -1824,8 +1824,7 @@ function AddGoalModal({ contactId, onClose }: { contactId: Id<'contacts'>; onClo
                 style={[
                   memoryStyles.voiceCard,
                   {
-                    borderColor:
-                      listener.listening || isRecording ? theme.primary : theme.border,
+                    borderColor: listener.listening || isRecording ? theme.primary : theme.border,
                     backgroundColor:
                       listener.listening || isRecording
                         ? theme.backgroundSelected
@@ -1850,9 +1849,7 @@ function AddGoalModal({ contactId, onClose }: { contactId: Id<'contacts'>; onClo
                         memoryStyles.voiceMicBtn,
                         {
                           backgroundColor:
-                            listener.listening || isRecording
-                              ? theme.primary
-                              : theme.background,
+                            listener.listening || isRecording ? theme.primary : theme.background,
                           borderColor:
                             listener.listening || isRecording ? theme.primary : theme.border,
                         },
@@ -1862,9 +1859,7 @@ function AddGoalModal({ contactId, onClose }: { contactId: Id<'contacts'>; onClo
                         name={listener.listening || isRecording ? 'stop' : 'mic'}
                         size={18}
                         tintColor={
-                          listener.listening || isRecording
-                            ? theme.primaryText
-                            : theme.primary
+                          listener.listening || isRecording ? theme.primaryText : theme.primary
                         }
                       />
                     </Pressable>
@@ -2252,9 +2247,7 @@ function AddGoalModal({ contactId, onClose }: { contactId: Id<'contacts'>; onClo
                   </Text>
                   <DaySelector value={dayOfWeek} onChange={setDayOfWeek} />
 
-                  <Text
-                    style={[memoryStyles.label, { color: theme.textSecondary, marginTop: 12 }]}
-                  >
+                  <Text style={[memoryStyles.label, { color: theme.textSecondary, marginTop: 12 }]}>
                     Time
                   </Text>
                   <TimeSelector value={preferredTime} onChange={setPreferredTime} />

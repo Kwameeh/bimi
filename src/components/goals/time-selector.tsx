@@ -62,7 +62,12 @@ export function TimeSelector({ value, onChange }: TimeSelectorProps) {
   };
 
   return (
-    <View style={[styles.container, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
+    <View
+      style={[
+        styles.container,
+        { backgroundColor: theme.backgroundElement, borderColor: theme.border },
+      ]}
+    >
       {/* Time Display & AM/PM Toggle */}
       <View style={styles.displayRow}>
         <View style={styles.timeDigitBox}>
@@ -71,13 +76,15 @@ export function TimeSelector({ value, onChange }: TimeSelectorProps) {
           </Text>
         </View>
 
-        <View style={[styles.periodToggle, { borderColor: theme.border, backgroundColor: theme.background }]}>
+        <View
+          style={[
+            styles.periodToggle,
+            { borderColor: theme.border, backgroundColor: theme.background },
+          ]}
+        >
           <Pressable
             onPress={() => setPeriod('AM')}
-            style={[
-              styles.periodBtn,
-              period === 'AM' && { backgroundColor: theme.primary },
-            ]}
+            style={[styles.periodBtn, period === 'AM' && { backgroundColor: theme.primary }]}
           >
             <Text
               style={[
@@ -90,10 +97,7 @@ export function TimeSelector({ value, onChange }: TimeSelectorProps) {
           </Pressable>
           <Pressable
             onPress={() => setPeriod('PM')}
-            style={[
-              styles.periodBtn,
-              period === 'PM' && { backgroundColor: theme.primary },
-            ]}
+            style={[styles.periodBtn, period === 'PM' && { backgroundColor: theme.primary }]}
           >
             <Text
               style={[
@@ -126,10 +130,7 @@ export function TimeSelector({ value, onChange }: TimeSelectorProps) {
                 ]}
               >
                 <Text
-                  style={[
-                    styles.chipText,
-                    { color: selected ? theme.primaryText : theme.text },
-                  ]}
+                  style={[styles.chipText, { color: selected ? theme.primaryText : theme.text }]}
                 >
                   {h}
                 </Text>
@@ -148,13 +149,19 @@ export function TimeSelector({ value, onChange }: TimeSelectorProps) {
           <View style={styles.stepperRow}>
             <Pressable
               onPress={() => stepMinute(-5)}
-              style={[styles.stepBtn, { borderColor: theme.border, backgroundColor: theme.background }]}
+              style={[
+                styles.stepBtn,
+                { borderColor: theme.border, backgroundColor: theme.background },
+              ]}
             >
               <Text style={{ color: theme.text, fontSize: 13, fontWeight: '700' }}>-5m</Text>
             </Pressable>
             <Pressable
               onPress={() => stepMinute(5)}
-              style={[styles.stepBtn, { borderColor: theme.border, backgroundColor: theme.background }]}
+              style={[
+                styles.stepBtn,
+                { borderColor: theme.border, backgroundColor: theme.background },
+              ]}
             >
               <Text style={{ color: theme.text, fontSize: 13, fontWeight: '700' }}>+5m</Text>
             </Pressable>
@@ -174,10 +181,7 @@ export function TimeSelector({ value, onChange }: TimeSelectorProps) {
                 ]}
               >
                 <Text
-                  style={[
-                    styles.chipText,
-                    { color: selected ? theme.primaryText : theme.text },
-                  ]}
+                  style={[styles.chipText, { color: selected ? theme.primaryText : theme.text }]}
                 >
                   :{String(m).padStart(2, '0')}
                 </Text>
@@ -206,10 +210,7 @@ export function TimeSelector({ value, onChange }: TimeSelectorProps) {
                 ]}
               >
                 <Text
-                  style={[
-                    styles.presetText,
-                    { color: active ? theme.primaryText : theme.text },
-                  ]}
+                  style={[styles.presetText, { color: active ? theme.primaryText : theme.text }]}
                 >
                   {preset.label}
                 </Text>
@@ -328,4 +329,3 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
 });
-
