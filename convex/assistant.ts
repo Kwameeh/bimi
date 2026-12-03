@@ -850,7 +850,7 @@ export const resolveConfirmation = action({
           contactId: args2.contactId as Id<'contacts'>,
           title: String(args2.title ?? ''),
           instructions: String(args2.instructions ?? ''),
-          kind: (args2.kind ?? 'custom') as 'check_in' | 'meeting' | 'relationship' | 'custom',
+          kind: (args2.kind ?? 'custom') as 'check_in' | 'catch_up' | 'meeting' | 'relationship' | 'custom',
           recurrence: (args2.recurrence ?? 'once') as
             | 'once'
             | 'daily'

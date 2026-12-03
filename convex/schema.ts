@@ -645,6 +645,7 @@ export default defineSchema({
     instructions: v.string(),
     kind: v.union(
       v.literal('check_in'),
+      v.literal('catch_up'),
       v.literal('meeting'),
       v.literal('relationship'),
       v.literal('custom'),

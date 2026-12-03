@@ -1030,9 +1030,9 @@ export function buildAssistantActionTools(ctx: ActionCtx, args: ToolBuildArgs): 
             "What Bimi should actually say and aim for, in the user's voice. Be specific about tone and what counts as progress.",
           ),
         kind: z
-          .enum(['check_in', 'meeting', 'relationship', 'custom'])
+          .enum(['check_in', 'catch_up', 'meeting', 'relationship', 'custom'])
           .describe(
-            "'check_in' = see how they're doing. 'meeting' = get something scheduled. 'relationship' = stay warm. 'custom' = anything else.",
+            "'check_in' = see how they're doing. 'catch_up' = reconnect / keep a friendly conversation going. 'meeting' = get something scheduled. 'relationship' = stay warm. 'custom' = anything else.",
           ),
         recurrence: z
           .enum(['once', 'daily', 'weekly', 'interval', 'until_done'])

@@ -18,6 +18,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { KeyboardAvoidingContainer } from '@/components/ui/keyboard-avoiding-container';
 
+import { AGENTS, agentForGoalKind } from '../../../convex/agents';
 import { Avatar } from '@/components/chat/avatar';
 import { DaySelector } from '@/components/goals/day-selector';
 import { TimeSelector } from '@/components/goals/time-selector';
@@ -1104,7 +1105,7 @@ function ContactReplyStyleSection({ contactId }: { contactId: Id<'contacts'> }) 
   );
 }
 
-type GoalKind = 'check_in' | 'meeting' | 'relationship' | 'custom';
+type GoalKind = 'check_in' | 'catch_up' | 'meeting' | 'relationship' | 'custom';
 type GoalRecurrence = 'once' | 'daily' | 'weekly' | 'interval' | 'until_done';
 type GoalMode = 'draft' | 'auto';
 
@@ -1117,6 +1118,7 @@ const RELATIONSHIP_MAX_TURNS = 4;
 
 const GOAL_KIND_OPTIONS: { value: GoalKind; label: string }[] = [
   { value: 'check_in', label: 'Check in' },
+  { value: 'catch_up', label: 'Catch up' },
   { value: 'meeting', label: 'Meeting' },
   { value: 'relationship', label: 'Relationship' },
   { value: 'custom', label: 'Custom' },
@@ -1176,7 +1178,7 @@ function goalMetaLine(goal: {
   lastStrategyAction?: string;
   strategyDeferredUntil?: number;
 }): string {
-  const kind = goal.kind.replace('_', ' ');
+  const kind = AGENTS[agentForGoalKind(goal.kind)].label;
   if (goal.recurrence !== 'until_done') {
     const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
     const dayStr =
@@ -1554,6 +1556,12 @@ const GOAL_KIND_PRESETS: Partial<
     title: 'Check in',
     instructions: 'Ask how they are doing in a warm, short way.',
     successCriteria: 'They reply and the conversation feels caught up.',
+  },
+  catch_up: {
+    title: 'Catch up',
+    instructions:
+      'Reconnect warmly, ask about what is going on in their life, and keep a real two-way conversation going.',
+    successCriteria: 'You have had a proper back-and-forth and are caught up on each other.',
   },
   meeting: {
     title: 'Find a time to meet',
@@ -1962,6 +1970,9 @@ function AddGoalModal({ contactId, onClose }: { contactId: Id<'contacts'>; onClo
                   </Pressable>
                 ))}
               </View>
+              <Text style={{ fontSize: 12, color: theme.textSecondary, marginTop: 6 }}>
+                {AGENTS[agentForGoalKind(kind)].label}: {AGENTS[agentForGoalKind(kind)].summary}
+              </Text>
 
               <Text style={[memoryStyles.label, { color: theme.textSecondary }]}>Title</Text>
               <TextInput

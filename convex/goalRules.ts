@@ -44,7 +44,7 @@ const MAX_NUDGE_HOURS = 168; // one week
 /** Backoff stops escalating here: 24h → 48 → 72 → 96 → 120h, then flat. */
 const MAX_BACKOFF_STEPS = 5;
 
-export type GoalKind = 'check_in' | 'meeting' | 'relationship' | 'custom';
+export type GoalKind = 'check_in' | 'catch_up' | 'meeting' | 'relationship' | 'custom';
 export type GoalRecurrence = 'once' | 'daily' | 'weekly' | 'interval' | 'until_done';
 export type GoalMode = 'draft' | 'auto';
 export type GoalStatus = 'active' | 'paused' | 'done';
@@ -822,6 +822,7 @@ export function parseGoalVoice(
     // Kind
     if (
       parsed.kind === 'check_in' ||
+      parsed.kind === 'catch_up' ||
       parsed.kind === 'meeting' ||
       parsed.kind === 'relationship' ||
       parsed.kind === 'custom'
