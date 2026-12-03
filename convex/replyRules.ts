@@ -151,6 +151,19 @@ export const AUTO_REPLY_MAX_CHARS = 240;
  */
 export const AGENT_REPLY_MAX_CHARS = 280;
 
+/**
+ * An inbound message older than this is history, not a conversation: the AI
+ * never answers it on its own. Protects against late webhook retries and the
+ * catch-up sync replaying an outage's worth of messages.
+ */
+export const STALE_INBOUND_MS = 30 * 60 * 1000;
+
+/** `timestampSec` is WhatsApp's unix-seconds message timestamp. */
+export function isStaleInbound(timestampSec: number | undefined, nowMs: number): boolean {
+  if (timestampSec === undefined || !Number.isFinite(timestampSec)) return false;
+  return nowMs - timestampSec * 1000 > STALE_INBOUND_MS;
+}
+
 export function isSuspiciousAutoReply(
   reply: string,
   maxChars: number = AUTO_REPLY_MAX_CHARS,

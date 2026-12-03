@@ -3,12 +3,7 @@ import { internal } from './_generated/api';
 
 const crons = cronJobs();
 
-crons.interval(
-  'daily summary',
-  { hours: 4 },
-  internal.summaries.generateDailySummaryAll,
-  {},
-);
+crons.interval('daily summary', { hours: 4 }, internal.summaries.generateDailySummaryAll, {});
 
 crons.cron('check-in scan', '0 9 * * *', internal.checkins.scanForCheckInsInternal, {});
 
@@ -20,6 +15,16 @@ crons.interval(
   internal.contactMemory.processDueProfilesInternal,
   {},
 );
+
+// Safety net for the webhook: pulls anything Evolution has that we don't.
+crons.interval(
+  'message catch-up sync',
+  { minutes: 2 },
+  internal.messageSync.syncRecentInternal,
+  {},
+);
+
+crons.interval('webhook health check', { hours: 1 }, internal.messageSync.checkWebhookInternal, {});
 
 crons.interval('contact goals', { minutes: 5 }, internal.contactGoals.runDueGoalsInternal, {});
 

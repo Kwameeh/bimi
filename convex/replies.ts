@@ -6,6 +6,7 @@ import { sendText } from './providers/evolution';
 import {
   AGENT_REPLY_MAX_CHARS,
   decideReplyMode,
+  isStaleInbound,
   isSuspiciousAutoReply,
   type AiMode,
 } from './replyRules';
@@ -54,6 +55,12 @@ export const decideAndDraft = internalAction({
       return null;
     }
     if (context.message.fromMe) return null;
+    if (isStaleInbound(context.message.timestamp, Date.now())) {
+      console.log('decideAndDraft: message too old to answer automatically', {
+        messageId: args.messageId,
+      });
+      return null;
+    }
 
     // A contact goal owns the conversation while it is active: it writes one
     // reply that both answers the contact and advances the goal. This is the

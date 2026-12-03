@@ -8,6 +8,7 @@
  * @module
  */
 
+import type * as agents from "../agents.js";
 import type * as assistant from "../assistant.js";
 import type * as assistantFollowUps from "../assistantFollowUps.js";
 import type * as assistantPreferences from "../assistantPreferences.js";
@@ -26,6 +27,7 @@ import type * as crons from "../crons.js";
 import type * as dateContext from "../dateContext.js";
 import type * as documents from "../documents.js";
 import type * as drafts from "../drafts.js";
+import type * as evolutionIngest from "../evolutionIngest.js";
 import type * as extraction from "../extraction.js";
 import type * as followups from "../followups.js";
 import type * as goalRules from "../goalRules.js";
@@ -40,6 +42,7 @@ import type * as memoryPrompt from "../memoryPrompt.js";
 import type * as mentions from "../mentions.js";
 import type * as messageActions from "../messageActions.js";
 import type * as messageProcessingPolicy from "../messageProcessingPolicy.js";
+import type * as messageSync from "../messageSync.js";
 import type * as messages from "../messages.js";
 import type * as providers_aiSdk from "../providers/aiSdk.js";
 import type * as providers_assemblyAi from "../providers/assemblyAi.js";
@@ -72,6 +75,7 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  agents: typeof agents;
   assistant: typeof assistant;
   assistantFollowUps: typeof assistantFollowUps;
   assistantPreferences: typeof assistantPreferences;
@@ -90,6 +94,7 @@ declare const fullApi: ApiFromModules<{
   dateContext: typeof dateContext;
   documents: typeof documents;
   drafts: typeof drafts;
+  evolutionIngest: typeof evolutionIngest;
   extraction: typeof extraction;
   followups: typeof followups;
   goalRules: typeof goalRules;
@@ -104,6 +109,7 @@ declare const fullApi: ApiFromModules<{
   mentions: typeof mentions;
   messageActions: typeof messageActions;
   messageProcessingPolicy: typeof messageProcessingPolicy;
+  messageSync: typeof messageSync;
   messages: typeof messages;
   "providers/aiSdk": typeof providers_aiSdk;
   "providers/assemblyAi": typeof providers_assemblyAi;
