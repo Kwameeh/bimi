@@ -1,10 +1,18 @@
 import { v } from 'convex/values';
 import { paginationOptsValidator } from 'convex/server';
-import { internalMutation, internalQuery, query, action } from './_generated/server';
+import {
+  action,
+  internalAction,
+  internalMutation,
+  internalQuery,
+  mutation,
+  query,
+  type MutationCtx,
+} from './_generated/server';
 import { internal } from './_generated/api';
 import type { Id, Doc } from './_generated/dataModel';
 import { refreshChatState, refreshChatStateIfLatest } from './chatState';
-import { canonicalWhatsAppJid } from './whatsappJid';
+import { isLidJid, phoneFromJid, rememberLid, resolveChat } from './contactResolution';
 import {
   listAutomaticMessagesForContact,
   listAutomaticMessagesForInstance,
@@ -67,22 +75,12 @@ export const ingestMessage = internalMutation({
     owner: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const canonicalRemoteJid = canonicalWhatsAppJid(args.remoteJid, args.remoteJidAlt);
-    const isGroup = canonicalRemoteJid.endsWith('@g.us');
-    const normalizedPhone = isGroup ? undefined : normalizePhone(canonicalRemoteJid);
-    const displayName = isGroup
-      ? canonicalRemoteJid
-      : getDisplayName({
-          pushName: args.pushName,
-          normalizedPhone,
-          remoteJid: canonicalRemoteJid,
-        });
     const existingMessage = await ctx.db
       .query('messages')
       .withIndex('by_instance_and_messageId', (q) =>
         q.eq('instance', args.instance).eq('messageId', args.messageId),
       )
-      .unique();
+      .first();
 
     if (existingMessage) {
       return {
@@ -97,34 +95,44 @@ export const ingestMessage = internalMutation({
       };
     }
 
-    const existingContactByJid = await ctx.db
-      .query('contacts')
-      .withIndex('by_instance_and_remoteJid', (q) =>
-        q.eq('instance', args.instance).eq('remoteJid', canonicalRemoteJid),
-      )
-      .unique();
-    const existingContactByLegacyJid =
-      existingContactByJid || canonicalRemoteJid === args.remoteJid
-        ? null
-        : await ctx.db
-            .query('contacts')
-            .withIndex('by_instance_and_remoteJid', (q) =>
-              q.eq('instance', args.instance).eq('remoteJid', args.remoteJid),
-            )
-            .unique();
-    const existingContactByPhone =
-      existingContactByJid || existingContactByLegacyJid
-        ? null
-        : normalizedPhone
-          ? await ctx.db
-              .query('contacts')
-              .withIndex('by_instance_and_normalizedPhone', (q) =>
-                q.eq('instance', args.instance).eq('normalizedPhone', normalizedPhone),
-              )
-              .first()
-          : null;
-    const existingContact =
-      existingContactByJid ?? existingContactByLegacyJid ?? existingContactByPhone;
+    const { canonicalRemoteJid, lidJid, existingContact } = await resolveChat(ctx, args);
+    const isGroup = canonicalRemoteJid.endsWith('@g.us');
+    const normalizedPhone = isGroup ? undefined : phoneFromJid(canonicalRemoteJid);
+    const displayName = isGroup
+      ? canonicalRemoteJid
+      : getDisplayName({
+          pushName: args.fromMe ? undefined : args.pushName,
+          normalizedPhone,
+          remoteJid: canonicalRemoteJid,
+        });
+
+    if (existingContact) {
+      await rememberLid(ctx, existingContact, lidJid);
+    }
+
+    // The echo of a message sent from this app: claim the pending row the app
+    // already shows instead of adding a second copy.
+    if (args.fromMe && existingContact) {
+      const pending = await findPendingOutgoing(ctx, existingContact._id, args.text);
+      if (pending) {
+        await ctx.db.patch(pending._id, {
+          messageId: args.messageId,
+          deliveryStatus:
+            pending.deliveryStatus === 'pending' || pending.deliveryStatus === 'error'
+              ? 'sent'
+              : pending.deliveryStatus,
+          sendError: undefined,
+        });
+        await refreshChatState(ctx, existingContact._id);
+        return {
+          contactId: existingContact._id,
+          messageId: pending._id,
+          deduped: true as const,
+          ignored: false as const,
+          incomingMessageMode: 'save_and_process' as const,
+        };
+      }
+    }
 
     const incomingMessageMode: IncomingMessageMode = args.fromMe
       ? 'save_and_process'
@@ -148,10 +156,14 @@ export const ingestMessage = internalMutation({
     if (existingContact) {
       contactId = existingContact._id;
       const patch: Record<string, unknown> = {};
-      if (!isGroup && args.pushName && args.pushName !== existingContact.pushName) {
+      // On a message I sent, pushName is my own name, not the contact's.
+      if (!isGroup && !args.fromMe && args.pushName && args.pushName !== existingContact.pushName) {
         patch.pushName = args.pushName;
       }
-      if (existingContact.remoteJid !== canonicalRemoteJid) {
+      if (
+        existingContact.remoteJid !== canonicalRemoteJid &&
+        !(isLidJid(canonicalRemoteJid) && !isLidJid(existingContact.remoteJid))
+      ) {
         patch.remoteJid = canonicalRemoteJid;
       }
       if (
@@ -204,7 +216,8 @@ export const ingestMessage = internalMutation({
         phoneNumber: isGroup ? undefined : normalizedPhone,
         normalizedPhone: isGroup ? undefined : normalizedPhone,
         displayName,
-        pushName: isGroup ? undefined : args.pushName,
+        pushName: isGroup || args.fromMe ? undefined : args.pushName,
+        lidJid: isLidJid(canonicalRemoteJid) ? undefined : lidJid,
         source: 'whatsapp',
         syncStatus: isGroup ? undefined : 'pending_phone_create',
         syncUpdatedAt: Date.now(),
@@ -213,6 +226,10 @@ export const ingestMessage = internalMutation({
         isGroup: isGroup || undefined,
       });
       shouldRefreshGroupInfo = isGroup;
+      if (lidJid && !isLidJid(canonicalRemoteJid)) {
+        const created = await ctx.db.get(contactId);
+        if (created) await rememberLid(ctx, created, lidJid);
+      }
       // Pull the profile picture for a brand-new chat right away, rather than
       // leaving it on initials until the next avatar sweep.
       await ctx.scheduler.runAfter(0, internal.contacts.refreshAvatarInternal, {
@@ -324,8 +341,13 @@ export const updateDeliveryStatus = internalMutation({
       .withIndex('by_instance_and_messageId', (q) =>
         q.eq('instance', args.instance).eq('messageId', args.messageId),
       )
-      .unique();
+      .first();
     if (!existing) return null;
+    // Receipts can arrive out of order; never move a tick backwards.
+    const rank = { pending: 0, error: 0, sent: 1, delivered: 2, read: 3, played: 4 } as const;
+    if (existing.deliveryStatus && rank[existing.deliveryStatus] > rank[args.deliveryStatus]) {
+      return existing._id;
+    }
     await ctx.db.patch(existing._id, { deliveryStatus: args.deliveryStatus });
     // The chat list renders read/delivered ticks for the latest message only.
     await refreshChatStateIfLatest(ctx, { ...existing, deliveryStatus: args.deliveryStatus });
@@ -523,6 +545,96 @@ export const getMessageForAutomaticProcessing = internalQuery({
   },
 });
 
+/** Outgoing rows the app shows before WhatsApp has confirmed them. */
+const LOCAL_ID_PREFIX = 'local:';
+/** How long an unconfirmed row can still be claimed by its WhatsApp echo. */
+const ECHO_MATCH_WINDOW_SEC = 10 * 60;
+
+async function findPendingOutgoing(
+  ctx: MutationCtx,
+  contactId: Id<'contacts'>,
+  text: string,
+): Promise<Doc<'messages'> | null> {
+  const sinceSec = Math.floor(Date.now() / 1000) - ECHO_MATCH_WINDOW_SEC;
+  const recent = await ctx.db
+    .query('messages')
+    .withIndex('by_contact_and_timestamp', (q) =>
+      q.eq('contactId', contactId).gte('timestamp', sinceSec),
+    )
+    .order('desc')
+    .take(30);
+  // Oldest match first, so two identical texts sent back to back pair up in order.
+  return (
+    recent
+      .slice()
+      .reverse()
+      .find(
+        (m) => m.fromMe && m.messageId.startsWith(LOCAL_ID_PREFIX) && m.text.trim() === text.trim(),
+      ) ?? null
+  );
+}
+
+/** Contact bookkeeping and follow-up work once an outgoing message exists. */
+async function afterOutgoingRecorded(
+  ctx: MutationCtx,
+  args: {
+    rowId: Id<'messages'>;
+    contactId: Id<'contacts'>;
+    instance: string;
+    sentByAi: boolean;
+    timestamp: number;
+  },
+) {
+  const contact = await ctx.db.get(args.contactId);
+  if (contact) {
+    const patch: Record<string, unknown> = {
+      lastUserMessageAt: Date.now(),
+      lastAutomaticMessageAt: args.timestamp,
+    };
+    if (contact.lastMessageAt === undefined || args.timestamp > contact.lastMessageAt) {
+      patch.lastMessageAt = args.timestamp;
+    }
+    await ctx.db.patch(args.contactId, patch);
+  }
+
+  if (!args.sentByAi) {
+    await ctx.scheduler.runAfter(0, internal.followups.detectFollowupInternal, {
+      messageId: args.rowId,
+    });
+    await ctx.scheduler.runAfter(0, internal.replyStyle.refreshForContactInternal, {
+      instance: args.instance,
+      contactId: args.contactId,
+    });
+  }
+
+  await ctx.scheduler.runAfter(0, internal.memoryExtraction.extractMemoriesInternal, {
+    messageId: args.rowId,
+    direction: 'outgoing',
+  });
+
+  await refreshChatState(ctx, args.contactId);
+}
+
+/**
+ * If the WhatsApp echo of a message we sent was filed under another chat
+ * (an `@lid` duplicate), move it to the chat it was sent from.
+ */
+async function claimForContact(
+  ctx: MutationCtx,
+  row: Doc<'messages'>,
+  contactId: Id<'contacts'>,
+): Promise<void> {
+  if (row.contactId === contactId) return;
+  const [from, into] = await Promise.all([ctx.db.get(row.contactId), ctx.db.get(contactId)]);
+  if (!into) return;
+  await ctx.db.patch(row._id, { contactId, remoteJid: into.remoteJid });
+  if (from && isLidJid(from.remoteJid)) {
+    await rememberLid(ctx, into, from.remoteJid);
+  } else if (from) {
+    await refreshChatState(ctx, from._id);
+  }
+}
+
 export const recordOutgoing = internalMutation({
   args: {
     instance: v.string(),
@@ -538,14 +650,15 @@ export const recordOutgoing = internalMutation({
       .withIndex('by_instance_and_messageId', (q) =>
         q.eq('instance', args.instance).eq('messageId', args.messageId),
       )
-      .unique();
+      .first();
 
     if (existing) {
+      await claimForContact(ctx, existing, args.contactId);
       await ctx.db.patch(existing._id, {
         sentByAi: args.sentByAi,
         deliveryStatus: existing.deliveryStatus ?? 'sent',
       });
-      await refreshChatState(ctx, existing.contactId);
+      await refreshChatState(ctx, args.contactId);
       return existing._id;
     }
 
@@ -565,36 +678,208 @@ export const recordOutgoing = internalMutation({
       deliveryStatus: 'sent',
     });
 
-    const contact = await ctx.db.get(args.contactId);
-    if (contact) {
-      const patch: Record<string, unknown> = {
-        lastUserMessageAt: Date.now(),
-        lastAutomaticMessageAt: now,
-      };
-      if (contact.lastMessageAt === undefined || now > contact.lastMessageAt) {
-        patch.lastMessageAt = now;
-      }
-      await ctx.db.patch(args.contactId, patch);
-    }
-
-    if (!args.sentByAi) {
-      await ctx.scheduler.runAfter(0, internal.followups.detectFollowupInternal, {
-        messageId: insertedId,
-      });
-      await ctx.scheduler.runAfter(0, internal.replyStyle.refreshForContactInternal, {
-        instance: args.instance,
-        contactId: args.contactId,
-      });
-    }
-
-    await ctx.scheduler.runAfter(0, internal.memoryExtraction.extractMemoriesInternal, {
-      messageId: insertedId,
-      direction: 'outgoing',
+    await afterOutgoingRecorded(ctx, {
+      rowId: insertedId,
+      contactId: args.contactId,
+      instance: args.instance,
+      sentByAi: args.sentByAi,
+      timestamp: now,
     });
 
-    await refreshChatState(ctx, args.contactId);
-
     return insertedId;
+  },
+});
+
+// --- Outbox: messages typed in the app ------------------------------------------
+// The row is written first, so the message is on screen (on every device) the
+// moment Send is tapped. Delivery to WhatsApp runs in the background and the
+// row's deliveryStatus tells the UI how it went: pending → sent, or error.
+
+const MAX_SEND_ATTEMPTS = 2;
+
+export const sendText = mutation({
+  args: {
+    contactId: v.id('contacts'),
+    text: v.string(),
+    /** Client-generated id: makes retries of the same tap idempotent. */
+    clientId: v.string(),
+  },
+  handler: async (ctx, args): Promise<Id<'messages'>> => {
+    const text = args.text.trim();
+    if (text.length === 0) throw new Error('Cannot send an empty message');
+    if (!/^[A-Za-z0-9_-]{6,64}$/.test(args.clientId)) throw new Error('Invalid clientId');
+    const contact = await ctx.db.get(args.contactId);
+    if (!contact) throw new Error('Contact not found');
+
+    const localId = `${LOCAL_ID_PREFIX}${args.clientId}`;
+    const already = await ctx.db
+      .query('messages')
+      .withIndex('by_instance_and_messageId', (q) =>
+        q.eq('instance', contact.instance).eq('messageId', localId),
+      )
+      .first();
+    if (already) return already._id;
+
+    const now = Math.floor(Date.now() / 1000);
+    const rowId = await ctx.db.insert('messages', {
+      contactId: contact._id,
+      instance: contact.instance,
+      remoteJid: contact.remoteJid,
+      messageId: localId,
+      fromMe: true,
+      messageType: 'conversation',
+      text,
+      timestamp: now,
+      status: 'ready',
+      processingModeAtIngest: 'automatic',
+      sentByAi: false,
+      deliveryStatus: 'pending',
+    });
+    if (contact.lastMessageAt === undefined || now > contact.lastMessageAt) {
+      await ctx.db.patch(contact._id, { lastMessageAt: now });
+    }
+    await refreshChatState(ctx, contact._id);
+    await ctx.scheduler.runAfter(0, internal.messages.deliverOutgoingInternal, {
+      rowId,
+      attempt: 1,
+    });
+    return rowId;
+  },
+});
+
+export const retryOutgoing = mutation({
+  args: { messageId: v.id('messages') },
+  handler: async (ctx, args): Promise<null> => {
+    const row = await ctx.db.get(args.messageId);
+    if (!row || !row.fromMe || !row.messageId.startsWith(LOCAL_ID_PREFIX)) return null;
+    if (row.deliveryStatus !== 'error') return null;
+    await ctx.db.patch(row._id, { deliveryStatus: 'pending', sendError: undefined });
+    await refreshChatState(ctx, row.contactId);
+    await ctx.scheduler.runAfter(0, internal.messages.deliverOutgoingInternal, {
+      rowId: row._id,
+      attempt: 1,
+    });
+    return null;
+  },
+});
+
+export const getOutgoingForDeliveryInternal = internalQuery({
+  args: { rowId: v.id('messages') },
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.rowId);
+    if (!row) return null;
+    const contact = await ctx.db.get(row.contactId);
+    if (!contact) return null;
+    return {
+      instance: row.instance,
+      to: contact.remoteJid,
+      text: row.text,
+      messageId: row.messageId,
+      deliveryStatus: row.deliveryStatus,
+    };
+  },
+});
+
+export const deliverOutgoingInternal = internalAction({
+  args: { rowId: v.id('messages'), attempt: v.number() },
+  handler: async (ctx, args): Promise<null> => {
+    const job = await ctx.runQuery(internal.messages.getOutgoingForDeliveryInternal, {
+      rowId: args.rowId,
+    });
+    // Gone, or already confirmed by its echo: nothing to do.
+    if (!job || !job.messageId.startsWith(LOCAL_ID_PREFIX) || job.deliveryStatus !== 'pending') {
+      return null;
+    }
+
+    const { sendText: evolutionSendText } = await import('./providers/evolution');
+    try {
+      const result = await evolutionSendText({
+        instance: job.instance,
+        to: job.to,
+        text: job.text,
+      });
+      await ctx.runMutation(internal.messages.finalizeOutgoingInternal, {
+        rowId: args.rowId,
+        whatsappMessageId: result.messageId,
+        error: result.messageId ? undefined : 'WhatsApp did not confirm this message',
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.warn('deliverOutgoing: send failed', { attempt: args.attempt, error: message });
+      if (args.attempt < MAX_SEND_ATTEMPTS) {
+        await ctx.scheduler.runAfter(3000, internal.messages.deliverOutgoingInternal, {
+          rowId: args.rowId,
+          attempt: args.attempt + 1,
+        });
+      } else {
+        await ctx.runMutation(internal.messages.finalizeOutgoingInternal, {
+          rowId: args.rowId,
+          error: message.slice(0, 300),
+        });
+      }
+    }
+    return null;
+  },
+});
+
+export const finalizeOutgoingInternal = internalMutation({
+  args: {
+    rowId: v.id('messages'),
+    whatsappMessageId: v.optional(v.string()),
+    error: v.optional(v.string()),
+  },
+  handler: async (ctx, args): Promise<null> => {
+    const row = await ctx.db.get(args.rowId);
+    if (!row) return null;
+
+    if (!args.whatsappMessageId) {
+      // An echo may already have confirmed it; don't flip that back to failed.
+      if (row.messageId.startsWith(LOCAL_ID_PREFIX)) {
+        await ctx.db.patch(row._id, { deliveryStatus: 'error', sendError: args.error });
+        await refreshChatState(ctx, row.contactId);
+      }
+      return null;
+    }
+
+    // The echo can beat this mutation and land as its own row (e.g. under a
+    // duplicate @lid chat). Keep one copy: ours, with the real id.
+    const echo = await ctx.db
+      .query('messages')
+      .withIndex('by_instance_and_messageId', (q) =>
+        q.eq('instance', row.instance).eq('messageId', args.whatsappMessageId!),
+      )
+      .first();
+    let deliveryStatus = row.deliveryStatus;
+    if (echo && echo._id !== row._id) {
+      deliveryStatus = echo.deliveryStatus;
+      const echoContactId = echo.contactId;
+      await ctx.db.delete(echo._id);
+      if (echoContactId !== row.contactId) {
+        const [from, into] = await Promise.all([
+          ctx.db.get(echoContactId),
+          ctx.db.get(row.contactId),
+        ]);
+        if (from && into && isLidJid(from.remoteJid)) await rememberLid(ctx, into, from.remoteJid);
+        else if (from) await refreshChatState(ctx, from._id);
+      }
+    }
+
+    await ctx.db.patch(row._id, {
+      messageId: args.whatsappMessageId,
+      deliveryStatus:
+        deliveryStatus === undefined || deliveryStatus === 'pending' || deliveryStatus === 'error'
+          ? 'sent'
+          : deliveryStatus,
+      sendError: undefined,
+    });
+    await afterOutgoingRecorded(ctx, {
+      rowId: row._id,
+      contactId: row.contactId,
+      instance: row.instance,
+      sentByAi: row.sentByAi === true,
+      timestamp: row.timestamp ?? Math.floor(Date.now() / 1000),
+    });
+    return null;
   },
 });
 
@@ -783,6 +1068,7 @@ export const searchMessages = query({
   },
 });
 
+/** Legacy direct send, kept for app builds that predate `sendText`. */
 export const send = action({
   args: {
     contactId: v.id('contacts'),
@@ -810,8 +1096,9 @@ export const send = action({
     });
 
     if (!sendResult.messageId) {
-      console.warn('send: Evolution returned no messageId', { contactId: args.contactId });
-      return { messageId: null, sentMessageId: null };
+      // Surface it: returning quietly made the composer clear the text as if
+      // the message had gone out.
+      throw new Error('WhatsApp did not confirm this message. Please try again.');
     }
 
     const insertedId: Id<'messages'> = await ctx.runMutation(internal.messages.recordOutgoing, {
@@ -857,5 +1144,36 @@ export const react = action({
     });
 
     return { ok: true };
+  },
+});
+
+/**
+ * One-off repair: messages stored without a timestamp sort to the oldest end
+ * of their chat and never show up where expected. Stamp them from when they
+ * were stored. Run:
+ *   npx convex run messages:backfillMissingTimestampsInternal '{"instance":"kwameeh"}'
+ */
+export const backfillMissingTimestampsInternal = internalMutation({
+  args: { instance: v.string() },
+  handler: async (ctx, args): Promise<{ fixed: number; done: boolean }> => {
+    const batch = await ctx.db
+      .query('messages')
+      .withIndex('by_instance_and_timestamp', (q) =>
+        q.eq('instance', args.instance).eq('timestamp', undefined),
+      )
+      .take(200);
+    const touched = new Set<Id<'contacts'>>();
+    for (const m of batch) {
+      await ctx.db.patch(m._id, { timestamp: Math.floor(m._creationTime / 1000) });
+      touched.add(m.contactId);
+    }
+    for (const contactId of touched) {
+      await refreshChatState(ctx, contactId);
+    }
+    const done = batch.length < 200;
+    if (!done) {
+      await ctx.scheduler.runAfter(0, internal.messages.backfillMissingTimestampsInternal, args);
+    }
+    return { fixed: batch.length, done };
   },
 });

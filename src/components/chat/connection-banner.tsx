@@ -1,5 +1,5 @@
-import { useAction, useQuery } from 'convex/react';
-import React, { useState } from 'react';
+import { useAction, useConvexConnectionState, useQuery } from 'convex/react';
+import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useTheme } from '@/hooks/use-theme';
@@ -15,8 +15,25 @@ function formatAgo(ms: number): string {
   return `${days} days`;
 }
 
+/** Lost the live link to the backend for more than a moment (not just a blip). */
+function useServerOffline(): boolean {
+  const state = useConvexConnectionState();
+  const offline = state.hasEverConnected && !state.isWebSocketConnected;
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    if (!offline) return;
+    const timer = setTimeout(() => setShown(true), 3000);
+    return () => {
+      clearTimeout(timer);
+      setShown(false);
+    };
+  }, [offline]);
+  return offline && shown;
+}
+
 /**
- * Shows up only when WhatsApp delivery is broken, so an outage is noticed in
+ * Shows up only when delivery is broken: the app has lost its live connection
+ * to the backend, or WhatsApp delivery itself is broken, so an outage is noticed in
  * minutes instead of days. Two cases: the WhatsApp session itself has gone
  * quiet (nothing we can recover; reconnect it), or the webhook points elsewhere
  * (messages still arrive via the catch-up sync, just a few minutes late).
@@ -28,6 +45,26 @@ export function ConnectionBanner({ instance }: { instance: string }) {
   const reconnect = useAction(api.messageSync.reconnectWhatsApp);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const serverOffline = useServerOffline();
+
+  if (serverOffline) {
+    return (
+      <View
+        style={[
+          styles.banner,
+          { backgroundColor: theme.backgroundElement, borderColor: theme.border },
+        ]}
+        accessibilityRole="alert"
+      >
+        <View style={styles.textCol}>
+          <Text style={[styles.message, { color: theme.text }]}>
+            Reconnecting… messages will catch up automatically.
+          </Text>
+        </View>
+        <ActivityIndicator size="small" color={theme.primary} />
+      </View>
+    );
+  }
 
   if (!health) return null;
   const stale = health.connectionLooksStale;

@@ -1,13 +1,24 @@
-import { FlashList } from '@shopify/flash-list';
-import { useAction, useMutation, usePaginatedQuery, useQuery } from 'convex/react';
+import { FlashList, type FlashListRef } from '@shopify/flash-list';
+import { insertAtTop, useMutation, usePaginatedQuery, useQuery } from 'convex/react';
+import type { OptimisticLocalStore } from 'convex/browser';
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import React, { useCallback, useMemo, useState } from 'react';
-import { ActivityIndicator, Platform, Pressable, StyleSheet, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Platform,
+  Pressable,
+  StyleSheet,
+  View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { Avatar } from '@/components/chat/avatar';
+import { ScrollToBottomPill } from '@/components/assistant/scroll-to-bottom-pill';
 import { ChatAssistantSheet } from '@/components/chat/chat-assistant-sheet';
 import { Composer } from '@/components/chat/composer';
+import { ConnectionBanner } from '@/components/chat/connection-banner';
 import { DateSeparator } from '@/components/chat/date-separator';
 import { DraftsPill } from '@/components/chat/drafts-pill';
 import { FollowupSnackbar } from '@/components/chat/followup-snackbar';
@@ -54,11 +65,21 @@ type FlatMessage = {
   isUrgent?: boolean;
   imageType?: ImageType;
   reactions?: Reaction[];
+  mayHaveMeeting?: boolean;
 };
 
 type Row =
   | { kind: 'msg'; key: string; msg: FlatMessage; showParticipant: boolean }
   | { kind: 'date'; key: string; label: string };
+
+/** Within this many px of the newest message counts as "at the bottom". */
+const NEAR_BOTTOM_PX = 160;
+const INITIAL_PAGE = 25;
+const OLDER_PAGE = 40;
+
+function newClientId(): string {
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+}
 
 function isSameDay(a: number | undefined, b: number | undefined): boolean {
   if (a === undefined || b === undefined) return false;
@@ -69,6 +90,38 @@ function isSameDay(a: number | undefined, b: number | undefined): boolean {
     da.getMonth() === db.getMonth() &&
     da.getDate() === db.getDate()
   );
+}
+
+/**
+ * Optimistic update for sendText: the message is on screen the instant Send is
+ * tapped, then replaced by the real server row (pending → sent).
+ */
+function showSentMessageNow(
+  localStore: OptimisticLocalStore,
+  args: { contactId: Id<'contacts'>; text: string; clientId: string },
+) {
+  insertAtTop({
+    paginatedQuery: api.messages.listForContact,
+    argsToMatch: { contactId: args.contactId },
+    localQueryStore: localStore,
+    item: {
+      _id: `optimistic:${args.clientId}` as Id<'messages'>,
+      _creationTime: Date.now(),
+      contactId: args.contactId,
+      // Not rendered; the server row that replaces this one has the real values.
+      instance: '',
+      remoteJid: '',
+      messageId: `local:${args.clientId}`,
+      fromMe: true,
+      messageType: 'conversation',
+      text: args.text.trim(),
+      timestamp: Math.floor(Date.now() / 1000),
+      status: 'ready',
+      deliveryStatus: 'pending',
+      sentByAi: false,
+      sender: 'user',
+    },
+  });
 }
 
 export default function ConversationScreen() {
@@ -92,10 +145,13 @@ export default function ConversationScreen() {
   const messagesQuery = usePaginatedQuery(
     api.messages.listForContact,
     validContactId ? { contactId: validContactId } : 'skip',
-    { initialNumItems: 30 },
+    { initialNumItems: INITIAL_PAGE },
   );
 
-  const sendMessage = useAction(api.messages.send);
+  // The message is on screen the instant Send is tapped: locally via this
+  // optimistic insert, then for real from the server row (pending → sent).
+  const sendMessage = useMutation(api.messages.sendText).withOptimisticUpdate(showSentMessageNow);
+  const retrySend = useMutation(api.messages.retryOutgoing);
   const markRead = useMutation(api.contacts.markRead);
 
   useFocusEffect(
@@ -139,6 +195,7 @@ export default function ConversationScreen() {
           isUrgent: m.isUrgent,
           imageType: m.imageType,
           reactions: m.reactions,
+          mayHaveMeeting: m.isMeeting === true || m.category === 'meeting',
         },
         showParticipant,
       });
@@ -154,13 +211,61 @@ export default function ConversationScreen() {
   }, [messagesQuery.results, contact?.isGroup]);
   const chronologicalRows = useMemo(() => [...rows].reverse(), [rows]);
 
+  // --- Keeping the newest message in view -------------------------------------
+  const listRef = useRef<FlashListRef<Row>>(null);
+  const nearBottomRef = useRef(true);
+  const [nearBottom, setNearBottom] = useState(true);
+  const [unseen, setUnseen] = useState(0);
+
+  const scrollToLatest = useCallback((animated = true) => {
+    listRef.current?.scrollToEnd({ animated });
+    setUnseen(0);
+  }, []);
+
+  const handleScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+    const distance = contentSize.height - (contentOffset.y + layoutMeasurement.height);
+    const isNear = distance < NEAR_BOTTOM_PX;
+    if (isNear !== nearBottomRef.current) {
+      nearBottomRef.current = isNear;
+      setNearBottom(isNear);
+      if (isNear) setUnseen(0);
+    }
+  }, []);
+
+  // React to a new newest message (not to older pages loading above).
+  const newest = messagesQuery.results[0];
+  const newestKey = newest ? `${newest._id}` : null;
+  const lastNewestKey = useRef<string | null>(null);
+  useEffect(() => {
+    const previous = lastNewestKey.current;
+    lastNewestKey.current = newestKey;
+    if (!newest || previous === null || previous === newestKey) return;
+    if (newest.sender !== 'contact' || nearBottomRef.current) {
+      // Mine always scrolls into view; theirs does when I'm already at the bottom.
+      requestAnimationFrame(() => scrollToLatest(true));
+    } else {
+      setUnseen((n) => n + 1);
+    }
+  }, [newestKey, newest, scrollToLatest]);
+
   const handleSend = async (text: string) => {
     if (!validContactId) return;
-    await sendMessage({ contactId: validContactId, text });
+    nearBottomRef.current = true;
+    await sendMessage({ contactId: validContactId, text, clientId: newClientId() });
   };
+
+  const handleRetry = useCallback(
+    (id: Id<'messages'>) => {
+      void retrySend({ messageId: id });
+    },
+    [retrySend],
+  );
 
   const handleLongPress = useCallback(
     (id: Id<'messages'>) => {
+      // The local placeholder shown while sending has no server row yet.
+      if (id.startsWith('optimistic:')) return;
       const found = messagesQuery.results?.find((m) => m._id === id);
       setActiveImportant(found?.isImportant === true);
       setActiveMessageType(found?.messageType);
@@ -224,7 +329,8 @@ export default function ConversationScreen() {
               })
             }
           />
-          {messagesQuery.results === undefined ? (
+          <ConnectionBanner instance={instance} />
+          {messagesQuery.status === 'LoadingFirstPage' ? (
             <View style={styles.center}>
               <ActivityIndicator color={theme.primary} />
             </View>
@@ -235,51 +341,70 @@ export default function ConversationScreen() {
               </ThemedText>
             </View>
           ) : (
-            <FlashList
-              keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
-              keyboardShouldPersistTaps="handled"
-              data={chronologicalRows}
-              keyExtractor={(item) => item.key}
-              contentContainerStyle={styles.listContent}
-              maintainVisibleContentPosition={{
-                startRenderingFromBottom: true,
-                autoscrollToBottomThreshold: 120,
-              }}
-              onStartReachedThreshold={0.4}
-              onStartReached={() => {
-                if (messagesQuery.status === 'CanLoadMore') {
-                  messagesQuery.loadMore(30);
+            <View style={styles.listWrap}>
+              <FlashList
+                ref={listRef}
+                keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+                keyboardShouldPersistTaps="handled"
+                data={chronologicalRows}
+                keyExtractor={(item) => item.key}
+                contentContainerStyle={styles.listContent}
+                maintainVisibleContentPosition={{
+                  startRenderingFromBottom: true,
+                  autoscrollToBottomThreshold: NEAR_BOTTOM_PX,
+                }}
+                onScroll={handleScroll}
+                scrollEventThrottle={64}
+                onStartReachedThreshold={0.5}
+                onStartReached={() => {
+                  if (messagesQuery.status === 'CanLoadMore') {
+                    messagesQuery.loadMore(OLDER_PAGE);
+                  }
+                }}
+                ListHeaderComponent={
+                  messagesQuery.status === 'LoadingMore' ? (
+                    <View style={styles.olderSpinner}>
+                      <ActivityIndicator color={theme.primary} />
+                    </View>
+                  ) : null
                 }
-              }}
-              renderItem={({ item }) => {
-                if (item.kind === 'date') {
-                  return <DateSeparator label={item.label} />;
-                }
-                return (
-                  <MessageBubble
-                    messageId={item.msg._id}
-                    text={item.msg.text}
-                    caption={item.msg.caption}
-                    messageType={item.msg.messageType}
-                    sender={item.msg.sender}
-                    timestamp={item.msg.timestamp}
-                    deliveryStatus={item.msg.deliveryStatus}
-                    showParticipant={item.showParticipant}
-                    participantPushName={item.msg.participantPushName}
-                    mediaMimeType={item.msg.mediaMimeType}
-                    mediaFileName={item.msg.mediaFileName}
-                    mediaSeconds={item.msg.mediaSeconds}
-                    mediaPageCount={item.msg.mediaPageCount}
-                    isImportant={item.msg.isImportant}
-                    needsReply={item.msg.needsReply}
-                    isUrgent={item.msg.isUrgent}
-                    imageType={item.msg.imageType}
-                    reactions={item.msg.reactions}
-                    onLongPress={handleLongPress}
-                  />
-                );
-              }}
-            />
+                renderItem={({ item }) => {
+                  if (item.kind === 'date') {
+                    return <DateSeparator label={item.label} />;
+                  }
+                  return (
+                    <MessageBubble
+                      messageId={item.msg._id}
+                      text={item.msg.text}
+                      caption={item.msg.caption}
+                      messageType={item.msg.messageType}
+                      sender={item.msg.sender}
+                      timestamp={item.msg.timestamp}
+                      deliveryStatus={item.msg.deliveryStatus}
+                      showParticipant={item.showParticipant}
+                      participantPushName={item.msg.participantPushName}
+                      mediaMimeType={item.msg.mediaMimeType}
+                      mediaFileName={item.msg.mediaFileName}
+                      mediaSeconds={item.msg.mediaSeconds}
+                      mediaPageCount={item.msg.mediaPageCount}
+                      isImportant={item.msg.isImportant}
+                      needsReply={item.msg.needsReply}
+                      isUrgent={item.msg.isUrgent}
+                      imageType={item.msg.imageType}
+                      reactions={item.msg.reactions}
+                      mayHaveMeeting={item.msg.mayHaveMeeting}
+                      onLongPress={handleLongPress}
+                      onRetry={handleRetry}
+                    />
+                  );
+                }}
+              />
+              <ScrollToBottomPill
+                visible={!nearBottom}
+                newMessageCount={unseen}
+                onPress={() => scrollToLatest(true)}
+              />
+            </View>
           )}
           <FollowupSnackbar contactId={validContactId} />
           <Composer onSend={handleSend} />
@@ -385,4 +510,6 @@ const styles = StyleSheet.create({
     padding: 24,
   },
   listContent: { paddingVertical: 12 },
+  listWrap: { flex: 1 },
+  olderSpinner: { paddingVertical: 12, alignItems: 'center' },
 });

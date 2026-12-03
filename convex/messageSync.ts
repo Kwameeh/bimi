@@ -21,7 +21,7 @@ import {
 } from './_generated/server';
 import { internal } from './_generated/api';
 import { getEnvInstance } from './contactGoals';
-import { ingestEvolutionPayload, isRecord } from './evolutionIngest';
+import { coerceTimestamp, ingestEvolutionPayload, isRecord } from './evolutionIngest';
 import { STALE_INBOUND_MS } from './replyRules';
 
 /** Messages newer than this get the full webhook treatment (AI, auto-reply). */
@@ -69,9 +69,7 @@ async function fetchMessagePage(
 }
 
 function recordTimestamp(record: EvolutionRecord): number {
-  const ts = record.messageTimestamp;
-  const n = typeof ts === 'string' ? Number(ts) : ts;
-  return typeof n === 'number' && Number.isFinite(n) ? n : 0;
+  return coerceTimestamp(record.messageTimestamp) ?? 0;
 }
 
 /**
@@ -330,13 +328,22 @@ export const checkDeliveryInternal = internalAction({
       console.warn('delivery check: newest message lookup failed', String(error));
     }
 
-    const webhookOk = webhookEnabled && expected !== null && webhookUrl === expected;
-    if (!webhookOk) {
-      console.warn('delivery check: Evolution webhook does not point at this deployment', {
+    let webhookOk = webhookEnabled && expected !== null && webhookUrl === expected;
+    if (!webhookOk && expected !== null) {
+      // Self-heal: a webhook pointing anywhere else (e.g. after a domain move)
+      // means nothing arrives in realtime. Re-point it rather than just warn.
+      console.warn('delivery check: Evolution webhook does not point here; repairing', {
         webhookUrl,
         webhookEnabled,
         expected,
       });
+      try {
+        await setWebhook();
+        webhookUrl = expected;
+        webhookOk = true;
+      } catch (error) {
+        console.error('delivery check: webhook repair failed', String(error));
+      }
     }
     await ctx.runMutation(internal.messageSync.upsertHealthInternal, {
       instance: cfg.instance,
@@ -364,7 +371,7 @@ async function setWebhook(): Promise<string> {
         url,
         byEvents: false,
         base64: true,
-        events: ['MESSAGES_UPSERT', 'MESSAGES_UPDATE'],
+        events: ['MESSAGES_UPSERT', 'MESSAGES_UPDATE', 'SEND_MESSAGE'],
       },
     }),
   });

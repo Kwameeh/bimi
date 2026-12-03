@@ -22,6 +22,8 @@ import type * as checkins from "../checkins.js";
 import type * as classification from "../classification.js";
 import type * as contactGoals from "../contactGoals.js";
 import type * as contactMemory from "../contactMemory.js";
+import type * as contactMerge from "../contactMerge.js";
+import type * as contactResolution from "../contactResolution.js";
 import type * as contacts from "../contacts.js";
 import type * as crons from "../crons.js";
 import type * as dateContext from "../dateContext.js";
@@ -89,6 +91,8 @@ declare const fullApi: ApiFromModules<{
   classification: typeof classification;
   contactGoals: typeof contactGoals;
   contactMemory: typeof contactMemory;
+  contactMerge: typeof contactMerge;
+  contactResolution: typeof contactResolution;
   contacts: typeof contacts;
   crons: typeof crons;
   dateContext: typeof dateContext;

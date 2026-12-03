@@ -136,8 +136,16 @@ describe('message catch-up sync', () => {
 });
 
 describe('delivery health', () => {
-  function evolutionHealth(opts: { webhookUrl: string; state: string; newestAgeMs: number }) {
+  function evolutionHealth(opts: {
+    webhookUrl: string;
+    state: string;
+    newestAgeMs: number;
+    webhookSetStatus?: number;
+  }) {
     fetchMock.mockImplementation(async (url: string) => {
+      if (url.includes('/webhook/set/')) {
+        return new Response('{}', { status: opts.webhookSetStatus ?? 200 });
+      }
       if (url.includes('/webhook/find/')) {
         return new Response(JSON.stringify({ enabled: true, url: `${opts.webhookUrl}?secret=x` }));
       }
@@ -166,7 +174,7 @@ describe('delivery health', () => {
     expect(health).toMatchObject({ webhookOk: true, connectionLooksStale: false });
   });
 
-  test('flags a webhook pointing elsewhere and a session that went quiet', async () => {
+  test('re-points a webhook aimed elsewhere and flags a session that went quiet', async () => {
     vi.stubEnv('CONVEX_SITE_URL', 'https://site.example');
     const t = convexTest(schema, modules);
     active = t;
@@ -176,7 +184,27 @@ describe('delivery health', () => {
       newestAgeMs: 17 * 60 * 60_000,
     });
     await t.action(internal.messageSync.checkDeliveryInternal, {});
+    const setCall = fetchMock.mock.calls.find(([url]) => String(url).includes('/webhook/set/'));
+    expect(setCall).toBeDefined();
+    expect(JSON.parse(String(setCall![1].body)).webhook.url).toMatch(
+      /^https:\/\/site\.example\/webhooks\/evolution/,
+    );
     const health = await t.query(api.messageSync.getDeliveryHealth, { instance: INSTANCE });
-    expect(health).toMatchObject({ webhookOk: false, connectionLooksStale: true });
+    expect(health).toMatchObject({ webhookOk: true, connectionLooksStale: true });
+  });
+
+  test('still flags the webhook when the repair fails', async () => {
+    vi.stubEnv('CONVEX_SITE_URL', 'https://site.example');
+    const t = convexTest(schema, modules);
+    active = t;
+    evolutionHealth({
+      webhookUrl: 'https://old-domain.example/webhooks/evolution',
+      state: 'open',
+      newestAgeMs: 5 * 60_000,
+      webhookSetStatus: 500,
+    });
+    await t.action(internal.messageSync.checkDeliveryInternal, {});
+    const health = await t.query(api.messageSync.getDeliveryHealth, { instance: INSTANCE });
+    expect(health).toMatchObject({ webhookOk: false });
   });
 });

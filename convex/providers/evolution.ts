@@ -86,6 +86,27 @@ async function resolveLidJid(args: {
   }
 }
 
+/** Asks Evolution which phone JID an `@lid` chat belongs to; null if unknown. */
+export async function lookupPhoneJidForLid(args: {
+  instance: string;
+  lidJid: string;
+}): Promise<string | null> {
+  const baseUrl = getEnv('EVOLUTION_API_BASE_URL');
+  const apiKey = getEnv('EVOLUTION_API_KEY');
+  if (!baseUrl || !apiKey) return null;
+  try {
+    const resolved = await resolveLidJid({
+      baseUrl,
+      apiKey,
+      instance: args.instance,
+      remoteJid: args.lidJid,
+    });
+    return resolved !== args.lidJid && resolved.endsWith('@s.whatsapp.net') ? resolved : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchMediaBase64(args: {
   instance: string;
   messageId: string;

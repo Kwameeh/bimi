@@ -1,36 +1,20 @@
 import { httpRouter } from 'convex/server';
 import { httpAction } from './_generated/server';
 import { internal } from './_generated/api';
-import { getMessagePreview, ingestEvolutionPayload, isRecord } from './evolutionIngest';
+import {
+  getMessagePreview,
+  ingestEvolutionPayload,
+  isRecord,
+  splitEvolutionPayload,
+} from './evolutionIngest';
 
 const http = httpRouter();
 
-function redactSensitiveFields(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map(redactSensitiveFields);
-  }
-
-  if (!isRecord(value)) {
-    return value;
-  }
-
-  const redacted: Record<string, unknown> = {};
-  for (const [key, nestedValue] of Object.entries(value)) {
-    const lowerKey = key.toLowerCase();
-    if (
-      lowerKey === 'base64' ||
-      lowerKey.includes('apikey') ||
-      lowerKey.includes('api_key') ||
-      lowerKey.includes('token') ||
-      lowerKey.includes('secret') ||
-      lowerKey.includes('authorization')
-    ) {
-      redacted[key] = '[REDACTED]';
-    } else {
-      redacted[key] = redactSensitiveFields(nestedValue);
-    }
-  }
-  return redacted;
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
 }
 
 type DeliveryStatus = 'pending' | 'sent' | 'delivered' | 'read' | 'played' | 'error';
@@ -57,8 +41,15 @@ function collectStatusUpdates(payload: unknown): Array<{
   const items = Array.isArray(data) ? data : data !== undefined ? [data] : [];
   for (const item of items) {
     if (!isRecord(item)) continue;
+    // Baileys nests the WhatsApp id under `key`; Evolution v2 flattens it to
+    // `keyId` (its `messageId` there is Evolution's own database id).
     const key = isRecord(item.key) ? item.key : undefined;
-    const messageId = typeof key?.id === 'string' ? key.id : undefined;
+    const messageId =
+      typeof key?.id === 'string'
+        ? key.id
+        : typeof item.keyId === 'string'
+          ? item.keyId
+          : undefined;
     if (!messageId) continue;
     const status = normalizeStatus(item.status) ?? normalizeStatus(item.update?.status);
     if (!status) continue;
@@ -227,10 +218,6 @@ http.route({
       });
     }
 
-    const headers: Record<string, string> = {};
-    request.headers.forEach((value, key) => {
-      headers[key] = key.toLowerCase() === 'x-bimi-webhook-secret' ? '[REDACTED]' : value;
-    });
     let payload: unknown;
     try {
       payload = await request.json();
@@ -241,15 +228,6 @@ http.route({
       });
     }
 
-    const safePayload = redactSensitiveFields(payload);
-    const safeRequestUrl = new URL(request.url);
-    if (safeRequestUrl.searchParams.has('secret')) {
-      safeRequestUrl.searchParams.set('secret', '[REDACTED]');
-    }
-    const preview = getMessagePreview(payload);
-    const previewForLog = preview
-      ? { ...preview, base64: preview.base64 ? '[REDACTED]' : undefined }
-      : null;
     const event = isRecord(payload) ? payload.event : undefined;
 
     if (event === 'messages.update') {
@@ -259,176 +237,91 @@ http.route({
       let applied = 0;
       if (instance) {
         for (const u of updates) {
-          await ctx.runMutation(internal.messages.updateDeliveryStatus, {
-            instance,
-            messageId: u.messageId,
-            deliveryStatus: u.deliveryStatus,
-          });
-          applied += 1;
+          try {
+            await ctx.runMutation(internal.messages.updateDeliveryStatus, {
+              instance,
+              messageId: u.messageId,
+              deliveryStatus: u.deliveryStatus,
+            });
+            applied += 1;
+          } catch (error) {
+            console.error('Evolution status update failed', {
+              messageId: u.messageId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
         }
       }
-      console.log('Evolution status updates applied', { instance, applied });
-      return new Response(JSON.stringify({ ok: true, event, applied }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
+      return jsonResponse({ ok: true, event, applied });
     }
 
-    const reactions = extractReactions(payload);
-    if (reactions.length > 0) {
-      let applied = 0;
-      for (const rx of reactions) {
-        await ctx.runMutation(internal.messages.applyReaction, {
-          instance: rx.instance,
-          targetMessageId: rx.targetMessageId,
-          emoji: rx.emoji,
-          fromMe: rx.fromMe,
-          participant: rx.participant,
-          remoteJid: rx.remoteJid,
-          pushName: rx.pushName,
-          timestamp: rx.timestamp,
+    if (event !== 'messages.upsert' && event !== 'send.message' && event !== 'messages.reaction') {
+      return jsonResponse({ ok: true, logged: false, ignored: true, event });
+    }
+
+    // One webhook can carry several messages. Each is handled on its own so a
+    // bad item can't take the rest of the batch (or the response) down with it.
+    const results: Array<Record<string, unknown>> = [];
+    for (const item of splitEvolutionPayload(payload)) {
+      const preview = getMessagePreview(item);
+      try {
+        const reactions = extractReactions(item);
+        if (reactions.length > 0) {
+          for (const rx of reactions) {
+            await ctx.runMutation(internal.messages.applyReaction, {
+              instance: rx.instance,
+              targetMessageId: rx.targetMessageId,
+              emoji: rx.emoji,
+              fromMe: rx.fromMe,
+              participant: rx.participant,
+              remoteJid: rx.remoteJid,
+              pushName: rx.pushName,
+              timestamp: rx.timestamp,
+            });
+          }
+          results.push({ reactionsApplied: reactions.length });
+          continue;
+        }
+        if (preview?.messageType === 'reactionMessage' || event === 'messages.reaction') {
+          results.push({ ignored: true, reason: 'unhandled_reaction_payload' });
+          continue;
+        }
+
+        const outcome = await ingestEvolutionPayload(ctx, item, { automation: true });
+        if (outcome.kind === 'skipped') {
+          results.push({ messageId: preview?.messageId, skipped: outcome.reason });
+        } else if (outcome.kind === 'ignored') {
+          // Do not retain message text or payload data in logs for ignored chats.
+          results.push({ messageId: preview?.messageId, ignored: true });
+        } else {
+          results.push({
+            messageId: preview?.messageId,
+            stored: outcome.messageId,
+            deduped: outcome.deduped,
+            scheduledProcessing: outcome.scheduledProcessing,
+          });
+        }
+      } catch (error) {
+        console.error('Evolution webhook item failed', {
+          event,
+          messageId: preview?.messageId,
+          remoteJid: preview?.remoteJid,
+          messageType: preview?.messageType,
+          error: error instanceof Error ? error.message : String(error),
         });
-        applied += 1;
+        results.push({ messageId: preview?.messageId, error: true });
       }
-      console.log('Evolution reactions applied', {
-        instance: isRecord(payload) ? payload.instance : undefined,
-        count: applied,
-      });
-      return new Response(
-        JSON.stringify({
-          ok: true,
-          event,
-          reactionsApplied: applied,
-        }),
-        {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        },
-      );
     }
 
-    if (preview?.messageType === 'reactionMessage') {
-      return new Response(
-        JSON.stringify({
-          ok: true,
-          event,
-          ignored: true,
-          reason: 'unhandled_reaction_payload',
-        }),
-        {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        },
-      );
-    }
-
-    if (event !== 'messages.upsert' && event !== 'send.message') {
-      return new Response(
-        JSON.stringify({
-          ok: true,
-          logged: false,
-          ignored: true,
-          event,
-        }),
-        {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        },
-      );
-    }
-
-    const outcome = await ingestEvolutionPayload(ctx, payload, { automation: true });
-    if (outcome.kind === 'skipped') {
-      return new Response(
-        JSON.stringify({
-          ok: true,
-          logged: true,
-          event,
-          preview: previewForLog,
-          ingest: { skipped: outcome.reason },
-        }),
-        {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        },
-      );
-    }
-
-    if (outcome.kind === 'ignored') {
-      // Do not retain message text or payload data in logs for ignored chats.
-      console.log('Evolution message ignored by chat policy', {
-        receivedAt: new Date().toISOString(),
-        event,
-        instance: preview?.instance,
-        remoteJid: preview?.remoteJid,
-        messageId: preview?.messageId,
-        messageType: preview?.messageType,
-      });
-      return new Response(
-        JSON.stringify({
-          ok: true,
-          logged: false,
-          event,
-          ingest: {
-            contactId: outcome.contactId,
-            ignored: true,
-            incomingMessageMode: outcome.incomingMessageMode,
-            scheduledProcessing: false,
-          },
-        }),
-        {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        },
-      );
-    }
-
-    console.log('Evolution webhook received', {
-      receivedAt: new Date().toISOString(),
+    console.log('Evolution webhook processed', {
       event,
       instance: isRecord(payload) ? payload.instance : undefined,
-      preview: previewForLog,
-      incomingMessageMode: outcome.incomingMessageMode,
+      results,
     });
 
-    console.log(
-      'Evolution webhook payload',
-      JSON.stringify(
-        {
-          receivedAt: new Date().toISOString(),
-          request: {
-            method: request.method,
-            url: safeRequestUrl.toString(),
-            headers,
-          },
-          preview: previewForLog,
-          payload: safePayload,
-        },
-        null,
-        2,
-      ),
-    );
-
-    return new Response(
-      JSON.stringify({
-        ok: true,
-        logged: true,
-        event,
-        preview: previewForLog,
-        ingest: {
-          contactId: outcome.contactId,
-          messageId: outcome.messageId,
-          deduped: outcome.deduped,
-          ignored: false,
-          incomingMessageMode: outcome.incomingMessageMode,
-          scheduledProcessing: outcome.scheduledProcessing,
-        },
-      }),
-      {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      },
-    );
+    // Always 200: the catch-up sync retries anything that failed, and a 5xx
+    // only makes Evolution back off the whole webhook.
+    return jsonResponse({ ok: true, event, results });
   }),
 });
 

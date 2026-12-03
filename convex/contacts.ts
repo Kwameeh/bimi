@@ -556,20 +556,22 @@ export const listChatsPage = query({
   handler: async (ctx, args) => {
     const result = await ctx.db
       .query('contacts')
-      .withIndex('by_instance_and_lastMessageAt', (q) => q.eq('instance', args.instance))
+      // Range, not a post-filter: contacts without messages are excluded by the
+      // index itself, so every page comes back full.
+      .withIndex('by_instance_and_lastMessageAt', (q) =>
+        q.eq('instance', args.instance).gte('lastMessageAt', 0),
+      )
       .order('desc')
       .paginate(args.paginationOpts);
     const page = await Promise.all(
-      result.page
-        .filter((c) => c.lastMessageAt !== undefined)
-        .map(async (contact) =>
-          chatListRow(
-            contact,
-            hasCurrentChatState(contact)
-              ? readChatState(contact)
-              : await computeChatState(ctx, contact),
-          ),
+      result.page.map(async (contact) =>
+        chatListRow(
+          contact,
+          hasCurrentChatState(contact)
+            ? readChatState(contact)
+            : await computeChatState(ctx, contact),
         ),
+      ),
     );
     return { ...result, page };
   },

@@ -19,6 +19,82 @@ export function isRecord(value: unknown): value is Record<string, any> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+/**
+ * Evolution can batch several messages into one webhook (`data` is an array).
+ * Split it into one single-message payload per item so none are dropped.
+ */
+export function splitEvolutionPayload(payload: unknown): unknown[] {
+  if (!isRecord(payload) || !Array.isArray(payload.data)) return [payload];
+  return payload.data.filter(isRecord).map((item) => ({ ...payload, data: item }));
+}
+
+/**
+ * WhatsApp timestamps arrive as numbers, numeric strings, or protobuf Longs
+ * (`{low, high}`), sometimes in milliseconds. Returns unix seconds.
+ */
+export function coerceTimestamp(raw: unknown): number | undefined {
+  let n: number | undefined;
+  if (typeof raw === 'number') n = raw;
+  else if (typeof raw === 'string' && raw.trim().length > 0) n = Number(raw);
+  else if (isRecord(raw) && typeof raw.low === 'number') {
+    const high = typeof raw.high === 'number' ? raw.high : 0;
+    n = high * 2 ** 32 + (raw.low >>> 0);
+  }
+  if (n === undefined || !Number.isFinite(n) || n <= 0) return undefined;
+  // Anything past year ~2286 in seconds is really milliseconds.
+  if (n > 1e11) n = Math.floor(n / 1000);
+  return Math.floor(n);
+}
+
+const CONTAINER_KEYS = [
+  'ephemeralMessage',
+  'viewOnceMessage',
+  'viewOnceMessageV2',
+  'viewOnceMessageV2Extension',
+  'documentWithCaptionMessage',
+  'editedMessage',
+] as const;
+
+/** Peel wrapper messages (disappearing, view-once, captioned docs) off the real content. */
+export function unwrapMessage(
+  message: Record<string, any> | undefined,
+): Record<string, any> | undefined {
+  let current = message;
+  for (let depth = 0; current && depth < 4; depth++) {
+    const wrapperKey = CONTAINER_KEYS.find((k) => isRecord(current?.[k]?.message));
+    if (!wrapperKey) break;
+    current = current[wrapperKey].message as Record<string, any>;
+  }
+  return current;
+}
+
+const CONTENT_TYPES = [
+  'conversation',
+  'extendedTextMessage',
+  'imageMessage',
+  'audioMessage',
+  'videoMessage',
+  'documentMessage',
+  'stickerMessage',
+  'locationMessage',
+  'liveLocationMessage',
+  'contactMessage',
+  'contactsArrayMessage',
+  'pollCreationMessage',
+  'pollCreationMessageV3',
+  'reactionMessage',
+  'protocolMessage',
+];
+
+function resolveMessageType(rawType: unknown, message: Record<string, any> | undefined) {
+  const declared = typeof rawType === 'string' ? rawType : undefined;
+  const isWrapper =
+    declared !== undefined && (CONTAINER_KEYS as readonly string[]).includes(declared);
+  if (declared && !isWrapper) return declared;
+  if (!message) return declared;
+  return CONTENT_TYPES.find((t) => message[t] !== undefined && message[t] !== null) ?? declared;
+}
+
 export function getMessagePreview(payload: unknown) {
   if (!isRecord(payload)) {
     return null;
@@ -33,7 +109,7 @@ export function getMessagePreview(payload: unknown) {
       ? rawData
       : undefined;
   const key = isRecord(data?.key) ? data.key : undefined;
-  const message = isRecord(data?.message) ? data.message : undefined;
+  const message = unwrapMessage(isRecord(data?.message) ? data.message : undefined);
   const imageMessage = isRecord(message?.imageMessage) ? message.imageMessage : undefined;
   const audioMessage = isRecord(message?.audioMessage) ? message.audioMessage : undefined;
   const documentMessage = isRecord(message?.documentMessage) ? message.documentMessage : undefined;
@@ -97,8 +173,23 @@ export function getMessagePreview(payload: unknown) {
     participant: key?.participant,
     pushName: data?.pushName,
     status: data?.status,
-    messageType: data?.messageType,
+    messageType: resolveMessageType(data?.messageType, message),
     text: message?.conversation ?? extendedText?.text,
+    location: isRecord(message?.locationMessage)
+      ? message.locationMessage
+      : isRecord(message?.liveLocationMessage)
+        ? message.liveLocationMessage
+        : undefined,
+    contactName:
+      typeof message?.contactMessage?.displayName === 'string'
+        ? message.contactMessage.displayName
+        : undefined,
+    pollName:
+      typeof message?.pollCreationMessage?.name === 'string'
+        ? message.pollCreationMessage.name
+        : typeof message?.pollCreationMessageV3?.name === 'string'
+          ? message.pollCreationMessageV3.name
+          : undefined,
     caption: captionCandidate && captionCandidate.length > 0 ? captionCandidate : undefined,
     mediaMimeType: mediaMessage?.mimetype,
     mediaFileName: documentMessage?.fileName ?? documentMessage?.title,
@@ -199,6 +290,38 @@ function buildPdfPlaceholder(args: {
     : `[PDF: ${meta}. Auto-summary not yet implemented.]`;
 }
 
+function describeNonTextMessage(
+  preview: NonNullable<ReturnType<typeof getMessagePreview>>,
+): string {
+  const caption = typeof preview.caption === 'string' ? `: ${preview.caption}` : '';
+  switch (preview.messageType) {
+    case 'videoMessage':
+      return `[Video${caption}]`;
+    case 'stickerMessage':
+      return '[Sticker]';
+    case 'locationMessage':
+    case 'liveLocationMessage': {
+      const loc = preview.location;
+      const name = typeof loc?.name === 'string' ? loc.name : undefined;
+      const lat = typeof loc?.degreesLatitude === 'number' ? loc.degreesLatitude : undefined;
+      const lng = typeof loc?.degreesLongitude === 'number' ? loc.degreesLongitude : undefined;
+      const where =
+        name ??
+        (lat !== undefined && lng !== undefined ? `${lat.toFixed(5)}, ${lng.toFixed(5)}` : '');
+      return where ? `[Location: ${where}]` : '[Location]';
+    }
+    case 'contactMessage':
+      return preview.contactName ? `[Contact: ${preview.contactName}]` : '[Contact card]';
+    case 'contactsArrayMessage':
+      return '[Contact cards]';
+    case 'pollCreationMessage':
+    case 'pollCreationMessageV3':
+      return preview.pollName ? `[Poll: ${preview.pollName}]` : '[Poll]';
+    default:
+      return `[${preview.messageType}]`;
+  }
+}
+
 export function planIngest(preview: ReturnType<typeof getMessagePreview>):
   | {
       args: IngestArgs;
@@ -231,7 +354,9 @@ export function planIngest(preview: ReturnType<typeof getMessagePreview>):
     messageType: preview.messageType,
     caption: typeof preview.caption === 'string' ? preview.caption : undefined,
     pushName: typeof preview.pushName === 'string' ? preview.pushName : undefined,
-    timestamp: typeof preview.timestamp === 'number' ? preview.timestamp : undefined,
+    // Never store a message without a timestamp: it would sort to the oldest
+    // end of the chat and never bump the conversation in the list.
+    timestamp: coerceTimestamp(preview.timestamp) ?? Math.floor(Date.now() / 1000),
     mediaMimeType: typeof preview.mediaMimeType === 'string' ? preview.mediaMimeType : undefined,
     mediaFileName: typeof preview.mediaFileName === 'string' ? preview.mediaFileName : undefined,
     mediaSeconds: typeof preview.mediaSeconds === 'number' ? preview.mediaSeconds : undefined,
@@ -346,6 +471,28 @@ export function planIngest(preview: ReturnType<typeof getMessagePreview>):
     }
     case 'reactionMessage': {
       return { skipped: 'reaction_message' };
+    }
+    // Signalling, not content: edits/deletes/key exchange/ephemeral settings.
+    case 'protocolMessage':
+    case 'senderKeyDistributionMessage':
+    case 'messageContextInfo':
+    case 'pollUpdateMessage':
+    case 'keepInChatMessage':
+    case 'encReactionMessage': {
+      return { skipped: 'protocol_message' };
+    }
+    case 'videoMessage':
+    case 'stickerMessage':
+    case 'locationMessage':
+    case 'liveLocationMessage':
+    case 'contactMessage':
+    case 'contactsArrayMessage':
+    case 'pollCreationMessage':
+    case 'pollCreationMessageV3': {
+      return {
+        args: { ...base, text: describeNonTextMessage(preview), status: 'skipped' },
+        scheduleProcessing: false,
+      };
     }
     default: {
       return {

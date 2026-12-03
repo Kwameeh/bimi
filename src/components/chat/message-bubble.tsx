@@ -74,7 +74,11 @@ export type MessageBubbleProps = {
   isUrgent?: boolean;
   imageType?: ImageType;
   reactions?: Reaction[];
+  /** Flagged as (possibly) about a meeting; only then is meeting data fetched. */
+  mayHaveMeeting?: boolean;
   onLongPress?: (messageId: Id<'messages'>) => void;
+  /** Called when a message that failed to send is tapped. */
+  onRetry?: (messageId: Id<'messages'>) => void;
 };
 
 export function MessageBubble(props: MessageBubbleProps) {
@@ -86,7 +90,7 @@ export function MessageBubble(props: MessageBubbleProps) {
 
   const meeting = useQuery(
     api.meetings.getForMessage,
-    !isOutgoing ? { messageId: props.messageId } : 'skip',
+    !isOutgoing && props.mayHaveMeeting ? { messageId: props.messageId } : 'skip',
   );
 
   const groupedReactions = React.useMemo(() => {
@@ -123,11 +127,14 @@ export function MessageBubble(props: MessageBubbleProps) {
   };
 
   const flagText = isOutgoing ? 'rgba(255,255,255,0.85)' : theme.aiAccent;
+  const failed = isOutgoing && props.deliveryStatus === 'error';
 
   return (
     <View style={[styles.row, isOutgoing ? styles.rowRight : styles.rowLeft]}>
       <Pressable
         onLongPress={handleLongPress}
+        onPress={failed ? () => props.onRetry?.(props.messageId) : undefined}
+        accessibilityHint={failed ? 'Not sent. Tap to retry.' : undefined}
         delayLongPress={250}
         style={({ pressed }) => [
           styles.bubble,
@@ -205,6 +212,11 @@ export function MessageBubble(props: MessageBubbleProps) {
           </Text>
           {isOutgoing ? <MessageStatusTicks status={props.deliveryStatus} /> : null}
         </View>
+        {failed ? (
+          <Text style={[styles.failedText, { color: theme.bubbleSentText }]}>
+            Not sent · Tap to retry
+          </Text>
+        ) : null}
         {groupedReactions.length > 0 ? (
           <View
             style={[
@@ -331,6 +343,7 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   timestamp: { fontSize: 11 },
+  failedText: { fontSize: 12, fontWeight: '700', marginTop: 4, textAlign: 'right' },
   reactionsContainer: {
     flexDirection: 'row',
     flexWrap: 'wrap',

@@ -60,6 +60,9 @@ export default defineSchema({
   contacts: defineTable({
     instance: v.string(),
     remoteJid: v.string(),
+    // WhatsApp's privacy id for this chat (`<digits>@lid`). Some messages only
+    // carry this, so it's how they find the phone-number contact.
+    lidJid: v.optional(v.string()),
     phoneNumber: v.optional(v.string()),
     normalizedPhone: v.optional(v.string()),
     displayName: v.optional(v.string()),
@@ -178,6 +181,7 @@ export default defineSchema({
   })
     .index('by_instance', ['instance'])
     .index('by_instance_and_remoteJid', ['instance', 'remoteJid'])
+    .index('by_instance_and_lidJid', ['instance', 'lidJid'])
     .index('by_instance_and_normalizedPhone', ['instance', 'normalizedPhone'])
     .index('by_instance_and_deviceContactId', ['instance', 'deviceContactId'])
     .index('by_instance_and_syncStatus', ['instance', 'syncStatus'])
@@ -213,6 +217,8 @@ export default defineSchema({
     mediaPageCount: v.optional(v.number()),
     mediaFileLength: v.optional(v.number()),
     processingError: v.optional(v.string()),
+    // Why an outgoing message failed to send (deliveryStatus 'error').
+    sendError: v.optional(v.string()),
     sentByAi: v.optional(v.boolean()),
     participant: v.optional(v.string()),
     participantPushName: v.optional(v.string()),
